@@ -13,7 +13,11 @@ createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const file = normalize(join(root, path.endsWith('/') ? `${path}index.html` : path));
     if (!file.startsWith(root + sep)) throw new Error('outside');
-    const body = await readFile(file);
+    // For testing: point the app at another database without editing js/config.js.
+    const test = path === '/js/config.js' && process.env.CLOUD_URL;
+    const body = test
+      ? `export const CLOUD = ${JSON.stringify({ url: process.env.CLOUD_URL, key: process.env.CLOUD_KEY })};`
+      : await readFile(file);
     res.writeHead(200, { 'Content-Type': `${types[extname(file)] || 'application/octet-stream'}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(body);
   } catch {
     res.writeHead(404).end('Not found');

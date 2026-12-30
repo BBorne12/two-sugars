@@ -1,8 +1,9 @@
-// Saves everything on this device: books in localStorage, photos in IndexedDB.
+// This device's copy of everything: books in localStorage, photos in IndexedDB. sync.js keeps it matched to your account.
 // Also turns a book into a link, and everything into a backup file.
-import { cleanBook, mergeBook } from './book.js';
+import { cleanBook, cleanLog, mergeBook, newId } from './book.js';
 
 const KEY = 'two-sugars';
+const META = 'two-sugars-sync';
 
 // One damaged book must never take the others down with it.
 function tryClean(b) {
@@ -16,14 +17,32 @@ function tryClean(b) {
 export function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    return { names: s?.names || null, books: (s?.books || []).flatMap((b) => tryClean(b)) };
+    return { names: s?.names || null, namesAt: s?.namesAt || 0, books: (s?.books || []).flatMap((b) => tryClean(b)) };
   } catch {
-    return { names: null, books: [] };
+    return { names: null, namesAt: 0, books: [] };
   }
 }
 
 export function save(state) {
   localStorage.setItem(KEY, JSON.stringify(state));
+}
+
+/** What this device and the account last agreed on. See sync.js. */
+export function loadMeta() {
+  try {
+    const m = JSON.parse(localStorage.getItem(META));
+    return { uid: m?.uid || '', base: m?.base || {}, sent: m?.sent || [] };
+  } catch {
+    return { uid: '', base: {}, sent: [] };
+  }
+}
+export const saveMeta = (m) => localStorage.setItem(META, JSON.stringify(m));
+
+/** Empty this device after signing out. Your account is not touched. */
+export async function clearDevice() {
+  localStorage.removeItem(KEY);
+  localStorage.removeItem(META);
+  await photoStore('readwrite', (s) => s.clear()).catch(() => {});
 }
 
 // ---- Photos ----
@@ -50,10 +69,33 @@ async function photoStore(mode, run) {
   });
 }
 
-export const photoKey = (book, page) => `${book.id}/${page.id}`;
 export const getPhoto = (key) => photoStore('readonly', (s) => s.get(key));
 export const putPhoto = (key, blob) => photoStore('readwrite', (s) => s.put(blob, key));
-export const dropPhoto = (key) => photoStore('readwrite', (s) => s.delete(key));
+const dropPhoto = (key) => photoStore('readwrite', (s) => s.delete(key));
+
+export const photosIn = (books) => books.flatMap((b) => b.pages.flatMap((p) => p.log?.photos || []));
+
+export const toBase64 = async (blob) => (await toDataUrl(blob)).split(',')[1];
+export const fromBase64 = (text) => new Blob([Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' });
+
+/** The first version of the app kept one photo per page, filed under the page. Give those their own ids. */
+export async function upgradePhotos(books) {
+  let moved = 0;
+  for (const b of books)
+    for (const p of b.pages) {
+      if (p.status !== 'done' || p.log.photos.length) continue;
+      const old = `${b.id}/${p.id}`;
+      const blob = await getPhoto(old).catch(() => null);
+      if (!blob) continue;
+      const id = newId();
+      await putPhoto(id, blob);
+      p.log = cleanLog({ ...p.log, photos: [id] });
+      p.at = Date.now();
+      await dropPhoto(old);
+      moved++;
+    }
+  return moved;
+}
 
 /** Shrink a camera photo so hundreds of them fit on the phone. */
 export async function shrink(file, max = 1400) {
@@ -95,7 +137,11 @@ export async function unpackBook(text) {
 export function addBook(state, book) {
   const i = state.books.findIndex((b) => b.id === book.id);
   if (i < 0) state.books.push(book);
-  else state.books[i] = mergeBook(state.books[i], book);
+  else {
+    const mine = state.books[i];
+    // Opening a link or backup brings a deleted book back.
+    state.books[i] = { ...mergeBook(mine, book), deleted: mine.deleted && book.deleted };
+  }
   state.names ||= [...book.names];
   return i < 0;
 }
@@ -110,14 +156,17 @@ const toDataUrl = (blob) =>
     r.readAsDataURL(blob);
   });
 
-export async function backup(state) {
+/** `find` gets a photo from this device or the account. */
+export async function backup(state, find = getPhoto) {
   const photos = {};
-  for (const b of state.books)
-    for (const p of b.pages) {
-      const blob = await getPhoto(photoKey(b, p));
-      if (blob) photos[photoKey(b, p)] = await toDataUrl(blob);
-    }
-  return new Blob([JSON.stringify({ app: KEY, names: state.names, books: state.books, photos })], { type: 'application/json' });
+  let missing = 0;
+  for (const id of photosIn(state.books)) {
+    const blob = await find(id);
+    if (blob) photos[id] = await toDataUrl(blob);
+    else missing++;
+  }
+  const file = new Blob([JSON.stringify({ app: KEY, names: state.names, books: state.books, photos })], { type: 'application/json' });
+  return { file, missing };
 }
 
 export async function restore(state, file) {
@@ -127,9 +176,11 @@ export async function restore(state, file) {
   if (!state.names && data.names?.length === 2) state.names = data.names.slice(0, 2).map((n) => String(n).slice(0, 40));
   for (const b of books) addBook(state, b);
   for (const [key, url] of Object.entries(data.photos || {})) {
-    const known = books.some((b) => b.pages.some((p) => photoKey(b, p) === key));
+    // Older backups file photos under the page; upgradePhotos() sorts those out.
+    const known = books.some((b) => b.pages.some((p) => p.log?.photos.includes(key) || `${b.id}/${p.id}` === key));
     if (!known || !/^data:image\/jpeg;base64,/.test(url)) continue;
     if (!(await getPhoto(key))) await putPhoto(key, await (await fetch(url)).blob());
   }
+  await upgradePhotos(state.books);
   return books.length;
 }

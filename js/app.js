@@ -1,14 +1,18 @@
 import { MOODS } from './challenges.js';
-import { challengeFor, cleanLog, makeBook, pickChallenges, rankShops, slim, tally, usedIn } from './book.js';
+import { MAX_PHOTOS, challengeFor, cleanLog, makeBook, mergeLogs, newId, pickChallenges, rankShops, slim, tally, usedIn } from './book.js';
 import { findShops, searchPlaces, townAt, whereAmI } from './places.js';
 import * as store from './store.js';
+import * as cloud from './cloud.js';
+import { makeSync } from './sync.js';
 import { COVERS, coverArt, cup, icon, logo, mug, tableScene } from './art.js';
 import { scratchPanel } from './scratch.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const state = store.load();
-const ui = { logging: '', photo: null, urls: [] };
+const ui = { logging: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, urls: [], drawn: '', status: '', mailed: '' };
+const live = () => state.books.filter((b) => !b.deleted);
+const pageKey = (book, page) => `${book.id}/${page.id}`;
 
 const REACH = [
   { m: 1600, name: 'Walkable', far: ['a mile', '1.6 km'] },
@@ -23,6 +27,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', 
 const save = () => {
   try {
     store.save(state);
+    nudge();
   } catch {
     toast('This device is out of space, so that change wasn’t saved.');
   }
@@ -96,7 +101,7 @@ function welcome() {
         <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" required></label>
         <button>Start our shelf</button>
       </form>
-      <p class="small">Did your partner send you a book? <a href="#/us">Open their link</a></p>
+      <p class="small">${cloud.cloudReady ? 'Already have a shelf on another device? <a href="#/account/in">Sign in</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>'}</p>
     </div>
     <div class="hero-art">${tableScene()}</div>
   </section>`;
@@ -114,12 +119,13 @@ const cover = (b) => {
 
 function shelf() {
   const [a, b] = state.names;
-  const books = [...state.books].reverse();
+  const books = live().reverse();
   const open = books.flatMap((bk) => bk.pages.filter((p) => p.status === 'open').map((p) => ({ bk, p })));
-  const t = tally(state.books, state.names);
+  const t = tally(live(), state.names);
   const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="wrap">
     <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
+    ${syncLine()}
     ${open
       .map(
         ({ bk, p }) => `<a class="due" href="#/book/${bk.id}/${p.id}">
@@ -139,7 +145,7 @@ function shelf() {
       </dl>`
         : ''
     }
-    ${touch && books.length ? '<p class="tip">Add Two Sugars to your home screen so your phone holds on to your books. In your browser’s share or menu button, choose “Add to Home Screen”.</p>' : ''}
+    ${touch && books.length ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll sign in once more there.' : ''}</p>` : ''}
   </section>`;
 }
 
@@ -192,7 +198,7 @@ function pageCard(book, page, i) {
   if (page.status === 'open')
     return `<li><a class="leaf open" href="${href}"><span class="tag">Scratched</span><b>${esc(ch.title)}</b><span>${esc(page.shop.name)}</span></a></li>`;
   const stars = page.log.stars.filter(Boolean);
-  return `<li><a class="leaf done" href="${href}"><span class="thumb" data-photo="${store.photoKey(book, page)}">${thumbArt(i)}</span>
+  return `<li><a class="leaf done" href="${href}"><span class="thumb" ${page.log.photos[0] ? `data-photo="${page.log.photos[0]}"` : ''}>${thumbArt(i)}</span>
     <b>${esc(page.shop.name)}</b><span>${stars.length ? `${(stars.reduce((x, y) => x + y, 0) / stars.length).toFixed(1)} of 5 cups` : esc(niceDate(page.log.date))}</span></a></li>`;
 }
 
@@ -259,7 +265,7 @@ function logView(book, page) {
         .join('')}</div></fieldset>`;
   return `<form id="log-form" class="logform">
       <div class="side"><h1 tabindex="-1">How was it?</h1><p>${esc(challengeFor(page, book.names).title)} at ${esc(page.shop.name)}</p>
-        <label class="photo" for="photo"><span class="frame" id="frame" data-photo="${store.photoKey(book, page)}"><span class="empty">Add a photo of the two of you</span></span><input type="file" id="photo" accept="image/*"></label>
+        <div class="prints" id="prints">${prints()}</div>
         <label for="date">Date<input type="date" id="date" name="date" value="${esc(log.date)}" max="${today()}"></label></div>
       <div class="side">${person(0)}${person(1)}
         <label for="note">What do you want to remember?<textarea id="note" name="note" rows="4" maxlength="2000">${esc(log.note)}</textarea></label>
@@ -268,11 +274,20 @@ function logView(book, page) {
     </form>`;
 }
 
+/** The photos in the form, plus a space to add another. */
+function prints() {
+  const n = ui.photos.length;
+  return `${ui.photos.map((id, i) => `<span class="shot"><span class="frame" data-photo="${id}"></span><button type="button" class="off" data-act="drop-photo" data-id="${id}" aria-label="Remove photo ${i + 1}">×</button></span>`).join('')}
+    ${n < MAX_PHOTOS ? `<label class="shot add" for="photo"><span class="empty">${n ? 'Add another' : 'Add a photo of the two of you'}</span><input type="file" id="photo" accept="image/*" multiple></label>` : ''}`;
+}
+
 function doneView(book, page, i) {
   const ch = challengeFor(page, book.names);
   const { log, shop } = page;
   const more = book.pages.some((p) => p.status === 'sealed');
-  return `<div class="side"><div class="print" data-photo="${store.photoKey(book, page)}">${thumbArt(i)}</div>
+  const [first, ...others] = log.photos;
+  return `<div class="side"><div class="print" ${first ? `data-photo="${first}"` : ''}>${thumbArt(i)}</div>
+      ${others.length ? `<div class="strip">${others.map((id) => `<span class="frame" data-photo="${id}"></span>`).join('')}</div>` : ''}
       <h1 tabindex="-1">${esc(shop.name)}</h1><p class="addr">${[niceDate(log.date), shop.city || book.label].filter(Boolean).map(esc).join(', ')}</p>
       ${log.again ? `<p class="bring">${icon('check')}We’d go back</p>` : ''}</div>
     <div class="side"><p class="tag">${MOODS[ch.mood]}</p><h2 class="dare">${esc(ch.title)}</h2><p class="text">${esc(ch.text)}</p>
@@ -285,7 +300,7 @@ function pageView(book, page) {
   const i = book.pages.indexOf(page);
   const c = COVERS[book.cover];
   const inner =
-    ui.logging === store.photoKey(book, page) ? logView(book, page)
+    ui.logging === pageKey(book, page) ? logView(book, page)
     : page.status === 'sealed' ? sealedView(book, page, i)
     : page.status === 'open' ? openView(book, page)
     : doneView(book, page, i);
@@ -295,7 +310,9 @@ function pageView(book, page) {
 
 function us() {
   const [a, b] = state.names || ['', ''];
+  const deleted = state.books.filter((x) => x.deleted);
   return `<section class="wrap narrow"><h1 tabindex="-1">The two of you</h1>
+    ${accountPanel()}
     ${
       state.names
         ? `<form id="names-form" class="panel"><h2>Names</h2><div class="pair">
@@ -303,13 +320,67 @@ function us() {
         <label for="name-b">Second name<input id="name-b" name="b" maxlength="30" value="${esc(b)}" required></label></div><button>Save names</button></form>`
         : ''
     }
+    ${
+      deleted.length
+        ? `<div class="panel"><h2>Deleted books</h2><ul class="trash">${deleted.map((x) => `<li><span><b>${esc(x.label)}</b>${doneCount(x)} of ${plural(x.pages.length, 'date')} done</span><button class="quiet" data-act="bring-back" data-id="${x.id}">Bring back</button></li>`).join('')}</ul></div>`
+        : ''
+    }
     <form id="link-form" class="panel"><h2>Open a shared book</h2>
-      <p>Paste the link your partner sent. If you already have that book, their ratings and notes are added to yours.</p>
+      <p>Paste a book link someone sent you. If you already have that book, their ratings and notes are added to yours.</p>
       <label for="link">Book link<input id="link" name="link" autocomplete="off" required></label><button>Open book</button></form>
     <div class="panel"><h2>Keep a backup</h2>
-      <p>Your books and photos live on this device, not on a server. Save a backup file now and then, or use one to move to a new phone.</p>
+      <p>${cloud.cloudReady ? 'A file with every book, note and photo, to keep somewhere of your own. Saving one or two a year is plenty.' : 'Your books and photos live on this device, not on a server. Save a backup file now and then, or use one to move to a new phone.'}</p>
       <div class="row">${state.books.length ? '<button data-act="backup">Save a backup</button>' : ''}<label class="btn quiet" for="restore">Restore a backup<input type="file" id="restore" accept=".json,application/json"></label></div></div>
   </section>`;
+}
+
+// ---- Your account ----
+
+const STATUS = {
+  '': 'Checking your account…',
+  busy: 'Saving to your account…',
+  ok: 'Saved to your account, on every device',
+  offline: 'No connection. This device will catch up when it’s back.',
+  error: 'Couldn’t sync just now. We’ll keep trying.',
+  signed_out: 'Sign in again to keep syncing.',
+};
+const statusText = () => `<p class="small status" role="status">${STATUS[ui.status]}</p>`;
+
+function syncLine() {
+  if (!cloud.cloudReady) return '';
+  if (cloud.signedIn()) return statusText();
+  const known = cloud.session()?.user;
+  return `<a class="due keep" href="#/account${known ? '/in' : ''}"><span><b>${known ? 'You’ve been signed out' : 'This shelf is only on this device'}</b>${known ? 'Sign in again to keep your devices in sync.' : 'Make an account to keep it for good and open it anywhere.'}</span><span class="go">${known ? 'Sign in' : 'Set it up'}</span></a>`;
+}
+
+function accountPanel() {
+  if (!cloud.cloudReady) return '';
+  if (!cloud.signedIn())
+    return `<div class="panel"><h2>Your account</h2><p>One account for the two of you keeps your books and photos on every device.</p><div class="row"><a class="btn" href="#/account">Make an account</a><a class="btn quiet" href="#/account/in">Sign in</a></div></div>`;
+  return `<div class="panel"><h2>Your account</h2><p>Signed in as <b>${esc(cloud.session().user.email)}</b>. Sign in with the same email and password on any other phone, tablet or computer.</p>${statusText()}
+    <div class="row"><button class="quiet" data-act="sync-now">Sync now</button><a class="btn quiet" href="#/account/password">Change password</a><button class="textbtn" data-act="sign-out">Sign out on this device</button></div></div>`;
+}
+
+function account(sub) {
+  const shell = (title, body) => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>${body}</section>`;
+  const problem = '<p id="problem" class="problem" role="alert"></p>';
+  const show = '<label class="check"><input type="checkbox" id="show-password"><span>Show password</span></label>';
+  if (ui.mailed)
+    return shell('Check your email', `<div class="panel"><p>We sent a link to <b>${esc(ui.mailed)}</b>. Open it to finish, then come back here. It can take a few minutes, and it may land in spam.</p><div class="row"><a class="btn" href="#/account/in" data-act="mail-done">I’ve opened it</a></div></div>`);
+  if (sub === 'password' && cloud.signedIn())
+    return shell('Choose a new password', `<form id="password-form" class="panel"><input type="hidden" autocomplete="username" value="${esc(cloud.session().user.email)}"><label for="password">New password<input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></label>${show}${problem}<button>Save password</button></form>`);
+  const creating = sub !== 'in' && !cloud.session()?.user;
+  return shell(
+    creating ? 'Keep your shelf for good' : 'Sign in to your shelf',
+    `<form id="account-form" class="panel" data-mode="${creating ? 'new' : 'in'}">
+      <p>${creating ? 'Make one account for the two of you. Use the same email and password on every device you own, and your books, notes and photos will all be there.' : 'Use the email and password the two of you share.'}</p>
+      <label for="email">Email<input id="email" name="email" type="email" autocomplete="username" value="${esc(cloud.session()?.user?.email || '')}" required></label>
+      <label for="password">Password<input id="password" name="password" type="password" autocomplete="${creating ? 'new-password' : 'current-password'}" ${creating ? 'minlength="8"' : ''} required></label>
+      ${show}${problem}
+      <button class="big" id="account-go">${creating ? 'Make our account' : 'Sign in'}</button>
+      <p class="end"><a href="#/account${creating ? '/in' : ''}">${creating ? 'We already have an account' : 'Make a new account'}</a>${creating ? `<a href="${live().length ? '#/' : '#/new'}">Not now</a>` : '<button type="button" class="textbtn" data-act="forgot">Forgot the password?</button>'}</p>
+    </form>`,
+  );
 }
 
 const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="#/">Back to the shelf</a></section>`;
@@ -319,7 +390,7 @@ const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page 
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 function current() {
   const [kind, id, pid] = route();
-  const book = kind === 'book' ? state.books.find((b) => b.id === id) : null;
+  const book = kind === 'book' ? live().find((b) => b.id === id) : null;
   return { kind, book, page: book?.pages.find((p) => p.id === pid) || null, pid };
 }
 
@@ -330,11 +401,13 @@ async function render({ keepScroll = false } = {}) {
   header();
   let html;
   if (kind === 'us') html = us();
+  else if (kind === 'account' && cloud.cloudReady) html = account(route()[1]);
   else if (!state.names) html = welcome();
   else if (kind === 'new') html = newBook();
   else if (kind === 'book') html = !book || (pid && !page) ? missing() : page ? pageView(book, page) : bookView(book);
   else html = shelf();
   app.innerHTML = html;
+  ui.drawn = JSON.stringify([page, book?.names]);
   document.title = book ? `${book.label} · Two Sugars` : 'Two Sugars';
   if (!keepScroll) {
     scrollTo(0, 0);
@@ -344,16 +417,28 @@ async function render({ keepScroll = false } = {}) {
   const foil = $('#foil');
   if (foil) {
     await document.fonts?.load('30px Caprasimo').catch(() => {});
-    if (foil.isConnected) scratchPanel(foil, () => foil.isConnected && reveal(book, page));
+    if (foil.isConnected) scratchPanel(foil, () => foil.isConnected && actions.reveal());
   }
 }
 
-async function showPhotos() {
-  for (const el of app.querySelectorAll('[data-photo]')) {
-    const blob = await store.getPhoto(el.dataset.photo).catch(() => null);
-    if (blob && el.isConnected) fillPhoto(el, blob);
-  }
+/** A photo from this device, or from your account (then kept here for next time). */
+async function findPhoto(id) {
+  const here = ui.fresh.get(id) || (await store.getPhoto(id).catch(() => null));
+  if (here || !cloud.cloudReady || !cloud.signedIn()) return here || null;
+  const text = await cloud.fetchPhoto(id).catch(() => null);
+  if (!text) return null;
+  const blob = store.fromBase64(text);
+  store.putPhoto(id, blob).catch(() => {});
+  return blob;
 }
+
+const showPhotos = () =>
+  Promise.all(
+    [...app.querySelectorAll('[data-photo]')].map(async (el) => {
+      const blob = await findPhoto(el.dataset.photo);
+      if (blob && el.isConnected) fillPhoto(el, blob);
+    }),
+  );
 function fillPhoto(el, blob) {
   const img = new Image();
   img.src = URL.createObjectURL(blob);
@@ -405,13 +490,15 @@ async function share(book) {
 }
 
 async function swap(book, page, btn) {
-  const others = () => usedIn(state.books).shops;
+  const others = () => usedIn(live()).shops;
   book.spare = book.spare.filter((s) => !others().has(s.id));
   if (!book.spare.length) {
     btn.disabled = true;
     btn.textContent = 'Looking for another shop…';
     try {
       const found = await findShops(book, book.radius);
+      ({ book, page } = current());
+      if (!page) return;
       book.spare = rankShops(found, { skipChains: book.skipChains, exclude: others() }).slice(0, 12).map(slim);
     } catch {
       toast('Couldn’t reach the shop search. Check your connection and try again.');
@@ -468,21 +555,27 @@ const actions = {
   share: () => share(current().book),
   async 'delete-book'() {
     const { book } = current();
-    if (!(await ask(`Delete your ${book.label} book, with its photos and notes? This can’t be undone.`, 'Delete book'))) return;
-    for (const p of book.pages) await store.dropPhoto(store.photoKey(book, p)).catch(() => {});
-    state.books.splice(state.books.indexOf(book), 1);
+    if (!(await ask(`Take your ${book.label} book off the shelf? You can bring it back from the “Us” page.`, 'Delete book'))) return;
+    const now = state.books.find((b) => b.id === book.id);
+    if (now) now.deleted = Date.now();
     save();
     go('#/');
   },
+  'bring-back'(btn) {
+    state.books.find((b) => b.id === btn.dataset.id).deleted = 0;
+    save();
+    go(`#/book/${btn.dataset.id}`);
+  },
   reveal() {
     const { book, page } = current();
-    reveal(book, page);
+    if (page) reveal(book, page);
   },
   async veto(btn) {
-    const { book, page } = current();
     const who = Number(btn.dataset.who);
-    if (!(await ask(`Use ${book.names[who]}’s only veto in this book?`, 'Use the veto'))) return;
-    const used = usedIn(state.books).challenges;
+    if (!(await ask(`Use ${current().book.names[who]}’s only veto in this book?`, 'Use the veto'))) return;
+    const { book, page } = current();
+    if (!page || page.status !== 'open' || book.vetoes[who]) return toast('That page just changed on your other device.');
+    const used = usedIn(live()).challenges;
     book.vetoes[who] = page.id;
     touch(page, { ch: pickChallenges(1, used)[0] });
     render();
@@ -494,8 +587,42 @@ const actions = {
   },
   log() {
     const { book, page } = current();
-    ui.logging = store.photoKey(book, page);
-    ui.photo = null;
+    ui.logging = pageKey(book, page);
+    ui.base = structuredClone(page.log);
+    ui.photos = [...(page.log?.photos || [])];
+    ui.fresh.clear();
+    render();
+  },
+  'drop-photo'(btn) {
+    ui.photos = ui.photos.filter((id) => id !== btn.dataset.id);
+    ui.fresh.delete(btn.dataset.id);
+    drawPrints();
+  },
+  'sync-now': () => runSync(),
+  'mail-done'() {
+    ui.mailed = '';
+  },
+  async forgot() {
+    const email = $('#email');
+    if (!email.reportValidity()) return;
+    try {
+      await cloud.forgotPassword(email.value.trim());
+      ui.mailed = email.value.trim();
+      render();
+    } catch (e) {
+      $('#problem').textContent = cloud.plain(e);
+    }
+  },
+  async 'sign-out'() {
+    await runSync();
+    const left = await sync.pending();
+    const text = left ? 'Some changes on this device haven’t reached your account yet. Sign out and lose them?' : 'Sign out on this device? Your books stay safe in your account.';
+    if (!(await ask(text, 'Sign out'))) return;
+    await alone(async () => {
+      await cloud.signOut();
+      await emptyDevice();
+    });
+    go('#/');
     render();
   },
   'cancel-log'() {
@@ -505,7 +632,9 @@ const actions = {
   async backup(btn) {
     btn.disabled = true;
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(await store.backup(state));
+    const { file, missing: lost } = await store.backup(state, findPhoto);
+    if (lost) toast(`${plural(lost, 'photo')} couldn’t be reached, so the backup doesn’t include ${lost === 1 ? 'it' : 'them'}.`);
+    a.href = URL.createObjectURL(file);
     a.download = `two-sugars-${today()}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
@@ -526,8 +655,9 @@ const forms = {
     if (state.names)
       for (const b of state.books) b.names = b.names.map((n) => (state.names.includes(n) ? names[state.names.indexOf(n)] : n));
     state.names = names;
+    state.namesAt = Date.now();
     save();
-    if (first) go(state.books.length ? '#/' : '#/new');
+    if (first) go(cloud.cloudReady && !cloud.signedIn() ? '#/account' : live().length ? '#/' : '#/new');
     else {
       render({ keepScroll: true });
       toast('Names saved.');
@@ -539,27 +669,43 @@ const forms = {
     if (!text) return toast('That doesn’t look like a book link. Copy the whole link and try again.');
     return join(text);
   },
+  'account-form': enterAccount,
+  async 'password-form'(data) {
+    try {
+      await cloud.setPassword(data.get('password'));
+      go('#/us');
+      toast('Password saved. Use it on your other devices from now on.');
+    } catch (e) {
+      $('#problem').textContent = cloud.plain(e);
+    }
+  },
   async 'log-form'(data) {
-    const { book, page } = current();
-    if (ui.photo) {
+    if (ui.saving) return;
+    ui.saving = true;
+    await ui.adding; // a photo picked a moment ago may still be on its way
+    ui.saving = false;
+    if (!ui.logging) return;
+    for (const [id, blob] of ui.fresh) {
       try {
-        await store.putPhoto(store.photoKey(book, page), ui.photo);
+        await store.putPhoto(id, blob);
       } catch {
-        toast('The photo couldn’t be saved on this device, but everything else was.');
+        ui.photos = ui.photos.filter((x) => x !== id);
+        toast('A photo couldn’t be saved on this device, but everything else was.');
       }
     }
-    ui.logging = '';
-    ui.photo = null;
-    touch(page, {
-      status: 'done',
-      log: cleanLog({
+    const { book, page } = current();
+    const { base, photos } = ui;
+    closeForm();
+    const mine = cleanLog({
         date: data.get('date'),
         orders: [data.get('order0').trim(), data.get('order1').trim()],
         stars: [Number(data.get('stars0')), Number(data.get('stars1'))],
         note: data.get('note').trim(),
         again: data.has('again'),
-      }),
-    });
+        photos,
+      });
+    // Your partner may have filled in their half while this form was open. Keep both.
+    touch(page, { status: 'done', log: page.log ? mergeLogs(base, mine, page.log) : mine });
     render();
     if (book.pages.every((p) => p.status === 'done')) toast('That was the last page. You finished the whole book!');
   },
@@ -588,7 +734,7 @@ async function buildBook(data) {
     problem.textContent = 'Couldn’t reach the shop search. Check your connection and try again in a minute.';
     return;
   }
-  const book = makeBook({ place: draft.place, radius: draft.reach, count: draft.count, skipChains: draft.skipChains, names: state.names, shops, books: state.books });
+  const book = makeBook({ place: draft.place, radius: draft.reach, count: draft.count, skipChains: draft.skipChains, names: state.names, shops, books: live() });
   if (book.pages.length < 3) {
     again();
     const n = book.pages.length;
@@ -608,7 +754,7 @@ document.addEventListener('submit', (e) => {
   const run = forms[e.target.id];
   if (!run) return;
   e.preventDefault();
-  run(new FormData(e.target));
+  run(new FormData(e.target), e.target);
 });
 
 let searchTimer;
@@ -644,14 +790,8 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
-  if (e.target.id === 'photo' && file) {
-    try {
-      ui.photo = await store.shrink(file);
-      if ($('#frame')) fillPhoto($('#frame'), ui.photo);
-    } catch {
-      toast('That photo couldn’t be opened. Try a JPEG or PNG.');
-    }
-  }
+  if (e.target.id === 'show-password') $('#password').type = e.target.checked ? 'text' : 'password';
+  if (e.target.id === 'photo' && file) ui.adding = addPhotos([...e.target.files]);
   if (e.target.id === 'restore' && file) {
     try {
       const n = await store.restore(state, file);
@@ -666,16 +806,150 @@ document.addEventListener('change', async (e) => {
 });
 
 addEventListener('hashchange', () => {
-  ui.logging = '';
-  ui.photo = null;
+  closeForm();
   render();
 });
 // Keep two open tabs from overwriting each other.
 addEventListener('storage', (e) => {
-  if (e.key !== 'two-sugars' || ui.logging) return;
+  if (e.key !== 'two-sugars') return;
   Object.assign(state, store.load());
-  render({ keepScroll: true });
+  refresh();
 });
 
-render();
+// ---- Syncing ----
+
+function closeForm() {
+  ui.logging = '';
+  ui.base = null;
+  ui.photos = [];
+  ui.fresh.clear();
+}
+async function addPhotos(files) {
+  await ui.adding; // one batch at a time
+  const form = ui.logging;
+  const label = $('.shot.add .empty');
+  if (label) label.textContent = 'Adding…';
+  for (const f of files.slice(0, MAX_PHOTOS - ui.photos.length)) {
+    try {
+      const blob = await store.shrink(f);
+      if (ui.logging !== form) return; // the form was closed meanwhile
+      const id = newId();
+      ui.fresh.set(id, blob);
+      ui.photos.push(id);
+    } catch {
+      toast('That photo couldn’t be opened. Try a JPEG or PNG.');
+    }
+  }
+  drawPrints();
+}
+function drawPrints() {
+  if (!$('#prints')) return;
+  $('#prints').innerHTML = prints();
+  showPhotos();
+}
+
+/** Redraw after a change from elsewhere, unless you're in the middle of something. */
+function refresh() {
+  const { kind, book, page } = current();
+  const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
+  if (ui.logging || typing || $('#ask').open || ['new', 'account', 'join'].includes(kind)) return;
+  if (page && ui.drawn === JSON.stringify([page, book.names])) return;
+  render({ keepScroll: true });
+}
+
+const sync = makeSync({
+  state,
+  saveState: () => store.save(state),
+  cloud,
+  photos: { get: async (id) => { const blob = await store.getPhoto(id); return blob ? store.toBase64(blob) : null; } },
+  meta: { load: store.loadMeta, save: store.saveMeta },
+  onChange: refresh,
+  onStatus(status, err) {
+    if (err && status === 'error') console.warn('Sync:', err);
+    ui.status = status;
+    for (const el of document.querySelectorAll('.status')) el.textContent = STATUS[status];
+    if (status === 'signed_out') refresh();
+  },
+});
+
+// Tabs take turns, so two open tabs never sync over each other.
+const alone = (run) => (navigator.locks ? navigator.locks.request('two-sugars-sync', run) : run());
+const runSync = () => (cloud.cloudReady && cloud.signedIn() ? alone(() => (cloud.signedIn() ? sync.run() : false)) : Promise.resolve(false));
+
+let nudgeTimer;
+function nudge() {
+  clearTimeout(nudgeTimer);
+  nudgeTimer = setTimeout(runSync, 600);
+}
+
+async function emptyDevice() {
+  closeForm();
+  await store.clearDevice();
+  Object.assign(state, { names: null, namesAt: 0, books: [] });
+}
+
+async function enterAccount(data, form) {
+  const email = data.get('email').trim();
+  const btn = $('#account-go');
+  btn.disabled = true;
+  $('#problem').textContent = '';
+  try {
+    if (form.dataset.mode === 'new' && !(await cloud.signUp(email, data.get('password')))) {
+      ui.mailed = email;
+      return render();
+    }
+    if (form.dataset.mode === 'in') await cloud.signIn(email, data.get('password'));
+    await settleIn();
+  } catch (e) {
+    btn.disabled = false;
+    if ($('#problem')) $('#problem').textContent = cloud.plain(e);
+  }
+}
+
+/** Just signed in: match this device to the account, then show the shelf. */
+async function settleIn() {
+  ui.mailed = '';
+  const uid = cloud.session().user.id;
+  const meta = store.loadMeta();
+  if (meta.uid && meta.uid !== uid) {
+    if (!(await ask('This device still holds another account’s books. Remove them from this device and open this shelf instead?', 'Open this shelf'))) {
+      cloud.forget();
+      return go('#/');
+    }
+    await emptyDevice();
+  }
+  if (meta.uid !== uid) store.saveMeta({ uid, base: {}, sent: [] });
+  const ok = await runSync();
+  go('#/');
+  toast(ok ? 'You’re signed in, and everything is up to date.' : 'You’re signed in. We’ll sync as soon as we can reach your account.');
+}
+
+addEventListener('online', runSync);
+addEventListener('focus', runSync);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && runSync());
+setInterval(() => document.visibilityState === 'visible' && runSync(), 20000);
+
+async function start() {
+  // Coming from a "confirm your email" or "reset your password" message.
+  if (cloud.cloudReady && /^#(access_token|error|error_code)=/.test(location.hash)) {
+    const hash = location.hash;
+    history.replaceState(null, '', '#/');
+    try {
+      const type = await cloud.openEmailLink(hash);
+      await settleIn();
+      if (type === 'recovery' && cloud.signedIn()) go('#/account/password');
+    } catch (e) {
+      render();
+      toast(cloud.plain(e));
+    }
+    return;
+  }
+  render();
+  if (await store.upgradePhotos(state.books).catch(() => 0)) {
+    save();
+    refresh();
+  }
+  runSync();
+}
+start();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

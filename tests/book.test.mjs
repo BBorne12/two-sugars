@@ -11,7 +11,7 @@ const shops = (n) => Array.from({ length: n }, (_, i) => shop(i));
 const make = (over = {}) => makeBook({ place, radius: 8000, count: 12, skipChains: true, names: ['Ana', 'Bo'], shops: shops(40), ...over });
 const finish = (book, i, log) => {
   const copy = structuredClone(book);
-  Object.assign(copy.pages[i], { status: 'done', at: log.at, log: { date: '2026-01-02', orders: ['', ''], stars: [0, 0], note: '', again: true, ...log.fields } });
+  Object.assign(copy.pages[i], { status: 'done', at: log.at, log: { date: '2026-01-02', orders: ['', ''], stars: [0, 0], note: '', again: true, photos: [], ...log.fields } });
   return copy;
 };
 

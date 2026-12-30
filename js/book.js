@@ -3,6 +3,7 @@ import { CHALLENGES, byId } from './challenges.js';
 
 export const COVER_IDS = ['cherry', 'leaf', 'enamel', 'apricot', 'plum'];
 const RESERVES = 12;
+export const MAX_PHOTOS = 8;
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('');
 
@@ -81,6 +82,7 @@ export function makeBook({ place, radius, count, skipChains, names, shops, books
     names: [...names],
     cover: COVER_IDS[books.length % COVER_IDS.length],
     made: now,
+    deleted: 0,
     vetoes: ['', ''],
     gone: [],
     spare: ranked.slice(count, count + RESERVES),
@@ -130,6 +132,7 @@ export const cleanLog = (l) =>
         stars: [Math.round(num(l.stars?.[0], 0, 5)), Math.round(num(l.stars?.[1], 0, 5))],
         note: str(l.note, 2000),
         again: l.again === true,
+        photos: (Array.isArray(l.photos) ? l.photos : []).map(idOf).filter(Boolean).slice(0, MAX_PHOTOS),
       }
     : null;
 
@@ -145,6 +148,7 @@ export function cleanBook(raw) {
     names: [str(raw.names?.[0], 40) || 'You', str(raw.names?.[1], 40) || 'Your partner'],
     cover: COVER_IDS.includes(raw.cover) ? raw.cover : COVER_IDS[0],
     made: num(raw.made, 0, 1e14),
+    deleted: num(raw.deleted, 0, 1e14),
     vetoes: [idOf(raw.vetoes?.[0]), idOf(raw.vetoes?.[1])],
     gone: (Array.isArray(raw.gone) ? raw.gone : []).slice(0, 200).map(idOf),
     spare: (Array.isArray(raw.spare) ? raw.spare : []).slice(0, 40).map(cleanShop),
@@ -160,7 +164,7 @@ export function cleanBook(raw) {
   };
 }
 
-// ---- Merging two copies of the same book ----
+// ---- Merging two copies of the same book, when we don't know what they started from (links, backups) ----
 
 const RANK = { sealed: 0, open: 1, done: 2 };
 
@@ -173,6 +177,7 @@ function mergeLog(newer, older) {
     stars: pair('stars'),
     note: newer.note || older.note,
     again: newer.again,
+    photos: [...new Set([...older.photos, ...newer.photos])].slice(0, MAX_PHOTOS),
   };
 }
 
@@ -191,6 +196,73 @@ export function mergeBook(mine, theirs) {
       return { ...lead, at: Math.max(p.at, q.at), log: mergeLog(newer.log, older.log) };
     }),
   };
+}
+
+// ---- Merging changes made on two devices since they last agreed ----
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** Take whichever side changed. If both did, `both` decides. */
+const changed = (base, mine, theirs, both) => (same(mine, theirs) || same(theirs, base) ? mine : same(mine, base) ? theirs : both);
+
+function mergeNote(base, mine, theirs, mineNewer) {
+  const both = mine.includes(theirs) ? mine : theirs.includes(mine) ? theirs : (mineNewer ? [theirs, mine] : [mine, theirs]).join('\n\n');
+  return changed(base, mine, theirs, both).slice(0, 2000);
+}
+
+/** Changes from both devices to one date's log. Blanking something out counts as a change. */
+export function mergeLogs(base, mine, theirs, mineNewer = true) {
+  if (!mine || !theirs) return mine || theirs;
+  const b = base || cleanLog({});
+  const newer = (k, i) => changed(b[k][i], mine[k][i], theirs[k][i], mineNewer ? mine[k][i] : theirs[k][i]);
+  const photos = [...new Set([...theirs.photos, ...mine.photos])];
+  return {
+    date: changed(b.date, mine.date, theirs.date, mineNewer ? mine.date : theirs.date),
+    orders: [newer('orders', 0), newer('orders', 1)],
+    stars: [newer('stars', 0), newer('stars', 1)],
+    note: mergeNote(b.note, mine.note, theirs.note, mineNewer),
+    again: changed(b.again, mine.again, theirs.again, mineNewer ? mine.again : theirs.again),
+    // Both people's new photos stay. One that either of you took off is gone.
+    photos: photos.filter((id) => !b.photos.includes(id) || (mine.photos.includes(id) && theirs.photos.includes(id))).slice(0, MAX_PHOTOS),
+  };
+}
+
+function mergePage(base, mine, theirs) {
+  const mineNewer = mine.at >= theirs.at;
+  const higher = RANK[mine.status] >= RANK[theirs.status] ? mine.status : theirs.status;
+  const status = changed(base.status, mine.status, theirs.status, higher);
+  // If only one device finished the date, that is the shop and challenge you actually did.
+  const didIt = mine.status !== theirs.status && status === 'done' ? (mine.status === 'done' ? mine : theirs) : null;
+  const pick = (k) => (didIt ? didIt[k] : changed(base[k], mine[k], theirs[k], mineNewer ? mine[k] : theirs[k]));
+  return {
+    id: mine.id,
+    shop: pick('shop'),
+    ch: pick('ch'),
+    flip: pick('flip'),
+    status,
+    at: Math.max(mine.at, theirs.at),
+    log: mergeLogs(base.log, mine.log, theirs.log, mineNewer),
+  };
+}
+
+/** `base` is the version both devices last agreed on. */
+export function mergeThree(base, mine, theirs) {
+  if (!base) return cleanBook({ ...mergeBook(mine, theirs), names: theirs.names, deleted: theirs.deleted });
+  const find = (book, id) => book.pages.find((p) => p.id === id);
+  const pages = mine.pages.map((p) => {
+    const t = find(theirs, p.id);
+    return t ? mergePage(find(base, p.id) || t, p, t) : p;
+  });
+  const gone = [...new Set([...theirs.gone, ...mine.gone])];
+  const used = new Set([...gone, ...pages.map((p) => p.shop.id)]);
+  return cleanBook({
+    ...theirs,
+    names: changed(base.names, mine.names, theirs.names, theirs.names),
+    deleted: changed(base.deleted, mine.deleted, theirs.deleted, theirs.deleted),
+    vetoes: [0, 1].map((i) => changed(base.vetoes[i], mine.vetoes[i], theirs.vetoes[i], theirs.vetoes[i])),
+    gone,
+    spare: changed(base.spare, mine.spare, theirs.spare, theirs.spare).filter((s) => !used.has(s.id)),
+    pages,
+  });
 }
 
 // ---- Numbers for the shelf ----

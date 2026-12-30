@@ -1,0 +1,27 @@
+# Asks the database one harmless question a day. Free Supabase projects are paused after
+# about a week without activity, and this also emails you (a failed run) if it ever stops answering.
+name: Daily database check-in
+on:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check-in:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask the database if it is awake
+        run: |
+          node --input-type=module -e '
+            const { CLOUD } = await import("./js/config.js");
+            if (!CLOUD.url) { console.log("No database set up yet."); process.exit(0); }
+            for (let i = 0; i < 5; i++) {
+              const r = await fetch(CLOUD.url + "/rest/v1/rpc/awake", { method: "POST", headers: { apikey: CLOUD.key, "Content-Type": "application/json" }, body: "{}" });
+              const text = await r.text();
+              console.log(r.status, text);
+              if (!r.ok || text.trim() !== "true") process.exit(1);
+              await new Promise((ok) => setTimeout(ok, 3000));
+            }'
