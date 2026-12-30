@@ -12,8 +12,9 @@ export class CloudError extends Error {
   }
 }
 
-// ---- This device's key, handed out in exchange for the PIN ----
+// ---- This device's key, handed out in exchange for the shelf's name and PIN ----
 
+/** { device, shelf: { name, host, photos } }, or { out: true, shelf } once the PIN was changed somewhere else. */
 function session() {
   try {
     return JSON.parse(localStorage.getItem(KEY)) || {};
@@ -21,9 +22,12 @@ function session() {
     return {};
   }
 }
+const keep = (s) => localStorage.setItem(KEY, JSON.stringify(s));
 export const signedIn = () => Boolean(session().device);
 /** True if this device was in, until the PIN was changed somewhere else. */
 export const shutOut = () => Boolean(session().out);
+/** Your shelf's name, whether you're the host, and how many photos it holds. Empty until the first answer. */
+export const shelf = () => session().shelf || {};
 
 async function call(path, { method = 'GET', body, headers = {}, ms = 30000 } = {}) {
   const { device } = session();
@@ -53,9 +57,10 @@ async function call(path, { method = 'GET', body, headers = {}, ms = 30000 } = {
   }
   if (res.ok) return data;
   if (data?.message === 'two_sugars_locked') {
-    if (session().device === device) localStorage.setItem(KEY, JSON.stringify({ out: true }));
-    throw new CloudError('Type your PIN again to keep syncing.', 401, 'signed_out');
+    if (session().device === device) keep({ out: true, shelf: shelf() });
+    throw new CloudError('Sign in again to keep syncing.', 401, 'signed_out');
   }
+  if (data?.message === 'two_sugars_full') throw new CloudError('This shelf is full.', 413, 'full');
   throw new CloudError(data?.message || `HTTP ${res.status}`, res.status, data?.code || '');
 }
 
@@ -65,13 +70,28 @@ async function ask(name, body = {}) {
   return r;
 }
 
-/** Has a PIN been chosen yet? */
-export const started = () => ask('started');
-export async function enter(code, choosing) {
-  const { key } = await ask('enter', { code, choosing });
-  localStorage.setItem(KEY, JSON.stringify({ device: key }));
-}
+const letIn = ({ key, ...about }) => keep({ device: key, shelf: about });
+export const enter = async (shelf_name, code) => letIn(await ask('enter', { shelf_name, code }));
+/** Start a shelf with an invite, or choose a new PIN with a link for that. */
+export const join = async (invite, shelf_name, code) => letIn(await ask('join', { invite, shelf_name, code }));
+export const openInvite = (invite) => ask('open_invite', { invite });
 export const changePin = (code) => ask('change_pin', { code });
+
+/** Ask for the shelf's details again. Returns true if anything was new. */
+async function learn(about) {
+  const { device } = session();
+  const now = await about;
+  if (session().device !== device || JSON.stringify(now) === JSON.stringify(shelf())) return false;
+  keep({ device, shelf: now });
+  return true;
+}
+export const refreshShelf = () => learn(ask('about'));
+export const rename = (shelf_name) => learn(ask('rename', { shelf_name }));
+
+// For the host only.
+export const invite = async (for_name) => (await ask('invite', for_name ? { for_name } : {})).invite;
+export const couples = () => ask('couples');
+
 export async function signOut() {
   await ask('leave').catch(() => {});
   localStorage.removeItem(KEY);
@@ -79,12 +99,13 @@ export async function signOut() {
 
 const PLAIN = {
   offline: 'Can’t reach your shelf right now. Check your connection and try again.',
-  signed_out: 'The PIN was changed on another device. Type the new one.',
+  signed_out: 'The PIN was changed on another device. Sign in with the new one.',
   six_digits: 'The PIN is six digits.',
-  wrong_pin: 'That’s not the PIN. Try again.',
+  no_match: 'That shelf name and PIN don’t match. Check both and try again.',
   too_many: 'Too many wrong tries. Wait an hour, then try again. Devices that are already in still work.',
-  already_chosen: 'A PIN was already chosen on another device. Type that one.',
-  not_chosen: 'There’s no PIN yet. Choose one.',
+  bad_name: 'A shelf name needs 3 to 40 letters or numbers.',
+  name_taken: 'Another couple has that name. Try adding something to it.',
+  no_invite: 'This link has already been used, or it’s more than 30 days old.',
 };
 export const plain = (e) => PLAIN[e.code] || 'Something went wrong. Try again in a moment.';
 

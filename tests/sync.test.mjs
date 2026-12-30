@@ -268,3 +268,18 @@ test('random edits on three devices always end up identical', async () => {
     assert.deepEqual(c.state.books, a.state.books, `round ${round}`);
   }
 });
+
+test('a shelf with no room for photos still saves everything else, and says so', async () => {
+  const { cloud, a, b } = await pair();
+  cloud.sendPhoto = async () => { cloud.tried = (cloud.tried || 0) + 1; throw Object.assign(new Error('full'), { code: 'full' }); };
+  a.photos.set('p1', 'jpeg');
+  a.visit(0, 100, { note: 'Lovely', photos: ['p1'] });
+  assert.equal(await a.sync.run(), true);
+  assert.equal(a.status, 'full');
+  assert.equal(await a.sync.pending(), true, 'signing out would lose the photo, so it must warn');
+  await a.sync.run();
+  assert.equal(cloud.tried, 1, 'not sent over and over');
+  assert.equal(a.status, 'full');
+  await b.sync.run();
+  assert.equal(b.read(0).note, 'Lovely');
+});

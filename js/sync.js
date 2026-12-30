@@ -29,6 +29,7 @@ function merge(id, base, mine, theirs) {
 export function makeSync({ state, saveState, cloud, photos, meta, onChange = () => {}, onStatus = () => {} }) {
   let running = null;
   let again = false;
+  let noRoomUntil = 0; // the shelf is full of photos: don't keep trying to send more
   let photosChecked = false; // each time the app opens, make sure every photo really is on the shelf
 
   const localDocs = () => {
@@ -102,7 +103,9 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
     return conflict;
   }
 
+  /** Returns false if some photos had to stay on this device because the shelf is full. */
   async function sendPhotos(m) {
+    if (Date.now() < noRoomUntil) return false;
     const sent = new Set(photosChecked ? m.sent : []);
     const waiting = photosIn(state.books).filter((id) => !sent.has(id));
     // Ask first, so a photo another device already sent isn't uploaded twice.
@@ -114,21 +117,25 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
       if (sent.has(id)) continue;
       const jpeg = await photos.get(id);
       if (!jpeg) continue; // taken on another device, which will send it
-      await cloud.sendPhoto(id, jpeg);
+      try {
+        await cloud.sendPhoto(id, jpeg);
+      } catch (e) {
+        if (e.code !== 'full') throw e;
+        noRoomUntil = Date.now() + 600000;
+        return false;
+      }
       sent.add(id);
       m.sent = [...sent];
       meta.save(m);
     }
+    return true;
   }
 
   async function once() {
     const m = meta.load();
     for (let tries = 0; tries < 6; tries++) {
       await pull(m);
-      if (!(await push(m))) {
-        await sendPhotos(m);
-        return;
-      }
+      if (!(await push(m))) return sendPhotos(m);
     }
     throw new Error('Another device kept changing the same thing.');
   }
@@ -151,11 +158,12 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
     running = (async () => {
       onStatus('busy');
       try {
+        let room;
         do {
           again = false;
-          await once();
+          room = await once();
         } while (again);
-        onStatus('ok');
+        onStatus(room ? 'ok' : 'full');
         return true;
       } catch (e) {
         onStatus(e.code === 'offline' ? 'offline' : e.code === 'signed_out' ? 'signed_out' : 'error', e);

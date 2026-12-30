@@ -12,18 +12,30 @@ Make a book for home, a new city or a single neighborhood. Choose the spot on a 
 - **Your exact spot.** "Use where we are now" waits a few seconds for GPS to settle and shows how accurate it is. You can drag the pin if it's off.
 - **The closest 100 shops** go in a new book. "Look for more shops" adds the next ones, and you can add one yourself. Chains are left out unless you show them.
 - **Books can overlap.** A shop in two books shows the same beans and visits in both.
-- **One PIN for the two of you.** Type the same six digits once on every phone, tablet or computer, and your books, beans, notes and photos are all there. Changes reach other open devices within about 20 seconds.
+- **One shelf for the two of you.** Sign in once on every phone, tablet or computer with your shelf's name and six-digit PIN, and your books, beans, notes and photos are all there. Changes reach other open devices within about 20 seconds.
+- **Other couples have their own.** Each shelf is private to the couple it belongs to. New ones are by invitation.
 - **Both of you can write at once.** If you fill in the same visit on two devices, both halves are kept.
 - **Offline:** once opened, the app and your books work without a signal. Changes are sent when you're back online. Maps and making a new book need a connection.
 - **Books are never erased.** A deleted book can be brought back from the "Us" page, and the app has no permission to delete anything from the database.
 
+## Inviting other couples
+
+The host is the couple who run this copy of the app. Only the host sees "Other couples" on the "Us" page.
+
+- **Invite a couple** makes a link that works once, for 30 days. They fill in their names, a shelf name and a PIN, and they're in. No email is needed.
+- **Forgot PIN:** any device that's still in can choose a new PIN on the "Us" page. If none is, the host taps "Forgot PIN" next to that couple and sends them the link it makes.
+- **Photos** are what fill the space. Each couple can keep 100 and the host 500, and all shelves together stop at 300 MB, so the other apps in the same project always have room. To give one couple more: `update public.two_sugars_shelves set photos_allowed = 200 where name = 'sam-and-alex';`
+- **Removing a couple** for good, with everything on their shelf: `delete from public.two_sugars_shelves where name = 'sam-and-alex';` This can't be undone.
+
+Anyone without an invite can still try the app, but their books stay on the one device.
+
 ## Where your data lives
 
-In a [Supabase](https://supabase.com) database shared with other projects, in tables that all start with `two_sugars_`. [`database/two_sugars.sql`](database/two_sugars.sql) creates them. The key in [`js/config.js`](js/config.js) is meant to be public and opens none of these tables without the PIN.
+In a [Supabase](https://supabase.com) database shared with other projects, in tables that all start with `two_sugars_`. [`database/two_sugars.sql`](database/two_sugars.sql) creates them, and explains how to make the first shelf. The key in [`js/config.js`](js/config.js) is meant to be public and opens none of these tables without a shelf's name and PIN.
 
-- `two_sugars_books` holds one row per book, plus your names. `two_sugars_photos` holds the pictures. `two_sugars_history` keeps earlier versions, in case something needs undoing by hand in the Supabase dashboard.
-- Ten wrong PINs in an hour stop anyone new from getting in until the hour is up. Devices that are already in keep working.
-- **Forgot the PIN?** Any device that's still in can choose a new one on the "Us" page. If none is, run `delete from public.two_sugars_pin;` in the Supabase SQL editor and choose a new one in the app. No books are lost.
+- `two_sugars_shelves` holds one row per couple, with the PIN scrambled. `two_sugars_books` holds one row per book, plus each couple's names. `two_sugars_photos` holds the pictures. `two_sugars_history` keeps the last 30 versions of each book, in case something needs undoing by hand in the Supabase dashboard.
+- The database decides which shelf a device may see from the key it got when it signed in, so one couple can't ask for another's. Whoever looks after the database can see everything in it.
+- Ten wrong PINs in an hour stop anyone new from getting in to that shelf until the hour is up. Devices that are already in keep working.
 - For a copy of your own, use "Save a backup" on the "Us" page once or twice a year.
 
 ## Add your own ideas

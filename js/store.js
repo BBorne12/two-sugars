@@ -75,8 +75,8 @@ export const putPhoto = (key, blob) => photoStore('readwrite', (s) => s.put(blob
 export const toBase64 = async (blob) => (await toDataUrl(blob)).split(',')[1];
 export const fromBase64 = (text) => new Blob([Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' });
 
-/** Shrink a camera photo so hundreds of them fit on the phone. */
-export async function shrink(file, max = 1400) {
+/** Shrink a camera photo, so hundreds of them fit on the phone and everyone's fit on the shared shelves. */
+export async function shrink(file, max = 1000) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const cv = document.createElement('canvas');
@@ -85,7 +85,7 @@ export async function shrink(file, max = 1400) {
   cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
   bmp.close();
   return new Promise((resolve, reject) =>
-    cv.toBlob((b) => (b ? resolve(b) : reject(new Error('Couldn’t read that photo.'))), 'image/jpeg', 0.82),
+    cv.toBlob((b) => (b ? resolve(b) : reject(new Error('Couldn’t read that photo.'))), 'image/jpeg', 0.75),
   );
 }
 

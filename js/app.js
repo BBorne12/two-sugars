@@ -1,5 +1,5 @@
 import { MOODS, ideaFor } from './ideas.js';
-import { BOOK_SIZE, MAX_PHOTOS, addShops, average, cleanVisit, gather, isWalk, makeBook, mergeVisit, newId, seats, tally, tried } from './book.js';
+import { BOOK_SIZE, MAX_PHOTOS, addShops, average, cleanVisit, gather, isWalk, makeBook, mergeVisit, newId, photosIn, seats, tally, tried } from './book.js';
 import { findShops, metersBetween, samePlace, searchPlaces, townAt, whereAmI } from './places.js';
 import * as store from './store.js';
 import * as cloud from './cloud.js';
@@ -13,7 +13,8 @@ const state = store.load();
 const ui = {
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
   sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
-  map: null, urls: [], drawn: '', status: '', started: null,
+  map: null, urls: [], drawn: '', status: '',
+  invite: null, link: null, couples: null, // the invite you opened; the one you made; who else has a shelf
 };
 const live = () => state.books.filter((b) => !b.deleted);
 const visitKey = (book, shop, id) => `${book.id}/${shop.id}/${id}`;
@@ -122,21 +123,34 @@ function header() {
     ${state.names ? '<nav><a href="#/new">New book</a><a href="#/us">Us</a></nav>' : ''}`;
 }
 
-function welcome() {
+function hero(form, small) {
   return `<section class="hero">
     <div class="hero-text">
       <h1 tabindex="-1">A book for two of the coffee shops around you</h1>
       <p>Make one for home, for a new city, or for a single neighborhood. See every shop nearby, go try them, and keep what you loved about each one.</p>
-      <form id="names-form" class="names">
-        <label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" required></label>
-        <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" required></label>
-        <button>Start our shelf</button>
-      </form>
-      <p class="small">${cloud.cloudReady ? 'Already have a shelf on another device? <a href="#/pin">Type your PIN</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>'}</p>
+      ${form}
+      <p class="small">${small}</p>
     </div>
     <div class="hero-art">${tableScene()}</div>
   </section>`;
 }
+const nameBoxes = ([a, b] = ['', '']) => `<label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" value="${esc(a)}" required></label>
+        <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" value="${esc(b)}" required></label>`;
+const shelfBox = (value = '') => `<label for="shelf-name">Shelf name<input id="shelf-name" name="shelf" maxlength="60" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" placeholder="sam-and-alex" value="${esc(value)}" required></label>`;
+const pinBox = (label = 'PIN') => `<label for="pin">${label}<input id="pin" name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" title="Six digits" autocomplete="off" required></label>`;
+const PROBLEM = '<p id="problem" class="problem" role="alert"></p>';
+
+const tryIt = () => hero(`<form id="names-form" class="names">${nameBoxes()}<button>Start our shelf</button></form>`,
+  cloud.cloudReady ? 'This shelf will stay on this device only. <a href="#/">Sign in to a shared shelf instead</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>');
+
+function welcome() {
+  if (!cloud.cloudReady) return tryIt();
+  return hero(`<form id="pin-form" class="names" data-mode="enter">${shelfBox(cloud.shelf().name || '')}${pinBox()}${PROBLEM}<button id="pin-go">Open our shelf</button></form>`,
+    'No shelf yet? It’s by invitation for now, so ask whoever told you about Two Sugars for a link. Or <a href="#/try">try it on this device only</a>.');
+}
+
+/** Signed in, but the shelf hasn't arrived yet. */
+const waiting = () => `<section class="wrap narrow" id="waiting"><h1 tabindex="-1">Getting your shelf…</h1>${statusText()}</section>`;
 
 const cover = (all) => (b) => {
   const c = COVERS[b.cover];
@@ -158,7 +172,7 @@ function shelf() {
   const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="wrap">
     <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
-    ${syncLine()}
+    ${syncLine()}${books.length ? '' : bothPhones()}
     <div class="shelf">${books.map(cover(seen)).join('')}
       <a class="cover blank" href="#/new"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
     </div>
@@ -172,7 +186,7 @@ function shelf() {
       </dl>`
         : ''
     }
-    ${touch && books.length ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll type your PIN once more there.' : ''}</p>` : ''}
+    ${touch && books.length && (cloud.signedIn() || !cloud.cloudReady) ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll sign in once more there.' : ''}</p>` : ''}
   </section>`;
 }
 
@@ -365,6 +379,7 @@ function us() {
   const deleted = state.books.filter((x) => x.deleted);
   return `<section class="wrap narrow"><h1 tabindex="-1">The two of you</h1>
     ${pinPanel()}
+    ${couplesPanel()}
     ${
       state.names
         ? `<form id="names-form" class="panel"><h2>Names</h2><div class="pair">
@@ -394,49 +409,95 @@ const STATUS = {
   ok: 'Saved, and the same on every device',
   offline: 'No connection. This device will catch up when it’s back.',
   error: 'Couldn’t sync just now. We’ll keep trying.',
-  signed_out: 'Type your PIN again to keep syncing.',
+  signed_out: 'Sign in again to keep syncing.',
+  full: 'Saved, but your shelf is out of room for photos. The newest ones are only on the device that took them.',
 };
 const statusText = () => `<p class="small status" role="status">${STATUS[ui.status]}</p>`;
 
 function syncLine() {
   if (!cloud.cloudReady) return '';
-  if (cloud.signedIn()) return statusText();
-  const out = cloud.shutOut();
-  return `<a class="due keep" href="#/pin"><span><b>${out ? 'Your PIN was changed' : 'This shelf is only on this device'}</b>${out ? 'Type the new one to keep your devices in sync.' : 'Use a PIN to keep it for good and open it anywhere.'}</span><span class="go">${out ? 'Type PIN' : 'Set it up'}</span></a>`;
+  const card = (to, title, text, go) => `<a class="due keep" href="${to}"><span><b>${title}</b>${text}</span><span class="go">${go}</span></a>`;
+  if (cloud.signedIn()) return (cloud.shelf().name === null ? card('#/pin/name', 'Give your shelf a name', 'You’ll sign in with it, and your PIN, on any new device.', 'Name it') : '') + statusText();
+  if (cloud.shutOut()) return card('#/pin', 'Your PIN was changed', 'Type the new one to keep your devices in sync.', 'Sign in');
+  return card('#/pin', 'This shelf is only on this device', 'To keep it for good and open it anywhere, open an invite link here, or sign in to a shelf you already have.', 'Sign in');
 }
+const bothPhones = () =>
+  cloud.signedIn() && cloud.shelf().name
+    ? `<div class="panel"><h2>Open it on both your phones</h2><p>On your partner’s phone, go to <b>${esc(location.host)}</b> and sign in with the shelf name <b>${esc(cloud.shelf().name)}</b> and your PIN.</p></div>`
+    : '';
 
 function pinPanel() {
   if (!cloud.cloudReady) return '';
-  if (!cloud.signedIn()) return `<div class="panel"><h2>Every device</h2><p>One PIN for the two of you keeps your books and photos on every phone, tablet and computer.</p><a class="btn" href="#/pin">Use a PIN</a></div>`;
-  return `<div class="panel"><h2>Every device</h2><p>To open this shelf on another phone, tablet or computer, open Two Sugars there and type your PIN.</p>${statusText()}
-    <div class="row"><button class="quiet" data-act="sync-now">Sync now</button><a class="btn quiet" href="#/pin/new">Change the PIN</a><button class="textbtn" data-act="sign-out">Remove from this device</button></div></div>`;
+  if (!cloud.signedIn()) return `<div class="panel"><h2>Every device</h2><p>A shared shelf keeps your books and photos on every phone, tablet and computer. It’s by invitation for now: open your invite link on this device, or sign in if you already have a shelf.</p><a class="btn" href="#/pin">Sign in</a></div>`;
+  const { name, photos = 100 } = cloud.shelf();
+  return `<div class="panel"><h2>Every device</h2><p>${name ? `To open this shelf on another phone, tablet or computer, open Two Sugars there and type the shelf name <b>${esc(name)}</b> and your PIN.` : 'Give your shelf a name. You’ll sign in with it, and your PIN, on any new device.'}</p>
+    <p>${plural(photosIn(live()).length, 'photo')} so far. Your shelf holds ${photos}.</p>${statusText()}
+    <div class="row"><button class="quiet" data-act="sync-now">Sync now</button><a class="btn${name ? ' quiet' : ''}" href="#/pin/name">${name ? 'Rename the shelf' : 'Name the shelf'}</a><a class="btn quiet" href="#/pin/new">Change the PIN</a><button class="textbtn" data-act="sign-out">Remove from this device</button></div></div>`;
 }
 
-/** Type the PIN, choose the first one, or change it. */
+/** Sign in, change the PIN, or name the shelf. */
 function pinPage(sub) {
-  const mode = cloud.signedIn() ? (sub === 'new' ? 'change' : '') : ui.started == null ? 'wait' : ui.started ? 'enter' : 'choose';
+  const mode = !cloud.signedIn() ? 'enter' : { new: 'change', name: 'name' }[sub];
   if (!mode) return us();
-  const [title, text, button] = {
-    wait: ['One moment', 'Looking for your shelf…', ''],
-    enter: ['Open your shelf', 'Type the PIN the two of you share. You only need to do this once on each device.', 'Open our shelf'],
-    choose: ['Choose a PIN', 'Pick six digits you’ll both remember. Type them once on each phone, tablet or computer, and your books, notes and photos will all be there.', 'Use this PIN'],
-    change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', 'Save the new PIN'],
+  const { name } = cloud.shelf();
+  const [title, text, boxes, button, leave] = {
+    enter: ['Open your shelf', cloud.shutOut() ? 'Your PIN was changed on another device. Type the new one.' : 'Type the shelf name and PIN the two of you share. You only need to do this once on each device.', shelfBox(name || '') + pinBox(), 'Open our shelf', 'Not now'],
+    change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', pinBox('New PIN'), 'Save the new PIN', 'Keep the old one'],
+    name: [name ? 'Rename your shelf' : 'Name your shelf', 'You’ll sign in with this name, and your PIN, on any new device. Devices that are already in stay in.', shelfBox(name || suggestName(state.names)), 'Save this name', 'Not now'],
   }[mode];
-  if (mode === 'wait') findShelf();
-  return `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
-    <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>
-      ${button ? `<label for="pin">${mode === 'enter' ? 'PIN' : 'New PIN'}<input id="pin" name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" title="Six digits" autocomplete="off" required></label>` : ''}
-      <p id="problem" class="problem" role="alert"></p>
-      ${button ? `<button class="big" id="pin-go">${button}</button>` : ''}
-      <p class="end"><a href="${mode === 'change' ? '#/us' : live().length || !state.names ? '#/' : '#/new'}">${mode === 'change' ? 'Keep the old one' : 'Not now'}</a></p></form></section>`;
+  return pinForm(mode, title, text, boxes, button, `<p class="end"><a href="${mode === 'enter' ? '#/' : '#/us'}">${leave}</a></p>`);
 }
-async function findShelf() {
-  try {
-    ui.started = await cloud.started();
-    if (current().kind === 'pin') render();
-  } catch (e) {
-    if ($('#problem')) $('#problem').textContent = cloud.plain(e);
+const pinForm = (mode, title, text, boxes, button, end = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
+    <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>${boxes}${PROBLEM}<button class="big" id="pin-go">${button}</button>${end}</form></section>`;
+const suggestName = (names) => (names || []).map((n) => n.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')).filter(Boolean).join('-and-').replace(/^-+|-+$/g, '');
+
+/** Where an invite link leads: start a shelf, or choose a new PIN for one. */
+function invitePage(code) {
+  const page = (title, text, more = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1><p>${text}</p>${PROBLEM}${more}</section>`;
+  if (cloud.signedIn()) return page('You already have a shelf', 'This device is signed in, so there’s nothing to set up here. If this invite is for another couple, send them the link.', '<a class="btn" href="#/">Back to our shelf</a>');
+  if (ui.invite?.code !== code) {
+    openInvite(code);
+    return page('One moment', 'Opening your invite…');
   }
+  const { starts, name } = ui.invite;
+  if (starts === undefined) return page('This link has run out', 'It works once, for 30 days. If your partner already used it to set up your shelf, sign in with the shelf name and PIN they chose. Otherwise, ask for a new link.', '<a class="btn" href="#/pin">Sign in</a>');
+  if (!starts) return pinForm('reset', 'Choose a new PIN', `This is for the shelf <b>${esc(name)}</b>. Your books are safe. Any other devices will ask for the new PIN.`, pinBox('New PIN'), 'Save and open our shelf');
+  return pinForm('start', 'Set up your shelf', 'One shelf for the two of you. You’ll both sign in with its name and PIN, on as many phones and computers as you like.',
+    `<div class="pair">${nameBoxes(state.names || undefined)}</div>${shelfBox(suggestName(state.names))}${pinBox('Choose a six-digit PIN')}`, 'Create our shelf',
+    '<p class="small">Other couples can’t open your shelf. The person who runs Two Sugars looks after the database it’s stored in, so they could.</p>');
+}
+async function openInvite(code) {
+  try {
+    ui.invite = { code, ...(await cloud.openInvite(code)) };
+  } catch (e) {
+    if (e.code !== 'no_invite') {
+      if ($('#problem')) $('#problem').textContent = cloud.plain(e);
+      return;
+    }
+    ui.invite = { code };
+  }
+  if (current().kind === 'invite') render();
+}
+
+/** For the host: invite another couple, and help one that forgot its PIN. */
+function couplesPanel() {
+  if (!cloud.signedIn() || !cloud.shelf().host) return '';
+  const { link, couples: c } = ui;
+  const mb = (n) => Math.round(n / 1048576);
+  return `<div class="panel" id="couples"><h2>Other couples</h2>
+    <p>Each couple gets a private shelf of their own. An invite link works once, for 30 days.</p>
+    ${link ? `<label for="invite-link">${link.name ? `Send this to ${esc(link.name)}, so they can choose a new PIN` : 'Send this to the couple you’re inviting'}<input id="invite-link" readonly value="${esc(link.url)}"></label>` : ''}
+    <div class="row">${link ? `<button data-act="send-link">${canShare() ? 'Send it' : 'Copy the link'}</button>` : ''}<button class="${link ? 'quiet' : ''}" data-act="invite">${link ? 'Make another invite' : 'Invite a couple'}</button></div>
+    ${c?.couples.length ? `<ul class="trash">${c.couples.map((x) => `<li><span><b>${esc(x.name)}</b>${plural(x.photos, 'photo')}</span><button class="quiet" data-act="invite" data-name="${esc(x.name)}">Forgot PIN</button></li>`).join('')}</ul>` : ''}
+    ${c ? `<p class="small">Everyone’s photos together take up ${mb(c.used)} of the ${mb(c.space)} MB set aside for them.</p>` : ''}</div>`;
+}
+const drawCouples = () => {
+  if ($('#couples')) $('#couples').outerHTML = couplesPanel();
+};
+async function loadCouples() {
+  const was = JSON.stringify(ui.couples);
+  ui.couples = await cloud.couples().catch(() => ui.couples);
+  if (JSON.stringify(ui.couples) !== was) drawCouples();
 }
 
 const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="#/">Back to the shelf</a></section>`;
@@ -449,7 +510,7 @@ function current() {
   const book = kind === 'book' ? live().find((b) => b.id === id) : null;
   return { kind, book, sid, shop: book?.shops.find((s) => s.id === sid) || null };
 }
-const snapshot = () => JSON.stringify([location.hash, state.names, state.books]);
+const snapshot = () => JSON.stringify([location.hash, state.names, state.books, cloud.signedIn(), cloud.shelf()]);
 
 async function render({ keepScroll = false } = {}) {
   const { kind, book, shop, sid } = current();
@@ -459,7 +520,8 @@ async function render({ keepScroll = false } = {}) {
   let html;
   if (kind === 'us') html = us();
   else if (kind === 'pin' && cloud.cloudReady) html = pinPage(route()[1]);
-  else if (!state.names) html = welcome();
+  else if (kind === 'invite' && cloud.cloudReady) html = invitePage(route()[1]);
+  else if (!state.names) html = cloud.signedIn() && ui.status !== 'ok' ? waiting() : cloud.signedIn() || kind === 'try' ? tryIt() : welcome();
   else if (kind === 'new') html = newBook();
   else if (kind === 'book') html = !book || (sid && sid !== 'add' && !shop) ? missing() : sid === 'add' ? addView(book) : shop ? shopView(book, shop) : bookView(book);
   else html = shelf();
@@ -472,6 +534,7 @@ async function render({ keepScroll = false } = {}) {
   }
   showPhotos();
   drawMap();
+  if ($('#couples')) loadCouples();
   if (sid === 'add' && !extra.place) lookFor(extra.name);
 }
 
@@ -565,21 +628,21 @@ async function join(text) {
 
 // ---- Actions ----
 
-async function share(book) {
-  const url = `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`;
-  const onPhone = matchMedia('(pointer: coarse)').matches;
+const canShare = () => Boolean(navigator.share) && matchMedia('(pointer: coarse)').matches;
+async function send(title, url, copied) {
   try {
-    if (onPhone && navigator.share) await navigator.share({ title: `Our ${book.label} coffee book`, url });
+    if (canShare()) await navigator.share({ title, url });
     else {
       await navigator.clipboard.writeText(url);
-      toast('Link copied. It carries the shops, your beans and your notes, but not your photos.');
+      toast(copied);
     }
   } catch (e) {
     if (e.name !== 'AbortError') toast('Couldn’t share the link from this browser.');
   }
 }
+const share = async (book) =>
+  send(`Our ${book.label} coffee book`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, 'Link copied. It carries the shops, your beans and your notes, but not your photos.');
 
-/** Search this book's area again and add whatever isn't in it yet. */
 async function moreShops(btn) {
   const { id, lat, lon, radius } = current().book;
   btn.disabled = true;
@@ -754,10 +817,27 @@ const actions = {
     drawPrints();
   },
   'sync-now': () => runSync(),
+  async invite(btn) {
+    btn.disabled = true;
+    const name = btn.dataset.name || '';
+    try {
+      ui.link = { name, url: `${location.origin}${location.pathname}#/invite/${await cloud.invite(name)}` };
+      drawCouples();
+      $('#invite-link')?.select();
+    } catch (e) {
+      btn.disabled = false;
+      toast(cloud.plain(e));
+    }
+  },
+  'send-link': () => send(ui.link.name ? 'Choose a new PIN for Two Sugars' : 'Your own shelf on Two Sugars', ui.link.url, 'Link copied. It works once, for 30 days.'),
   async 'sign-out'() {
+    if (cloud.shelf().name === null) {
+      go('#/pin/name');
+      return toast('Give your shelf a name first. You’ll need it to get back in.');
+    }
     await runSync();
     const left = await sync.pending();
-    const text = left ? 'Some changes on this device haven’t been saved anywhere else yet. Remove the shelf and lose them?' : 'Remove the shelf from this device? Your books stay safe, and your PIN brings them back.';
+    const text = left ? 'Some changes on this device haven’t been saved anywhere else yet. Remove the shelf and lose them?' : 'Remove the shelf from this device? Your books stay safe. Your shelf name and PIN bring them back.';
     if (!(await ask(text, 'Remove'))) return;
     await alone(async () => {
       await cloud.signOut();
@@ -789,17 +869,24 @@ document.addEventListener('click', (e) => {
   if (btn) actions[btn.dataset.act]?.(btn);
 });
 
+const bothNames = (data) => {
+  const names = ['a', 'b'].map((k) => data.get(k).trim());
+  return names.every(Boolean) && names;
+};
+function setNames(names) {
+  if (state.names) for (const b of state.books.filter(ours)) b.names = seats(b, state.names)[0] ? [names[1], names[0]] : [...names];
+  state.names = names;
+  state.namesAt = Date.now();
+}
+
 const forms = {
   'names-form'(data) {
-    const names = [data.get('a').trim(), data.get('b').trim()];
-    if (!names[0] || !names[1]) return toast('Add both names first.');
+    const names = bothNames(data);
+    if (!names) return toast('Add both names first.');
     const first = !state.names;
-    if (state.names)
-      for (const b of state.books.filter(ours)) b.names = seats(b, state.names)[0] ? [names[1], names[0]] : [...names];
-    state.names = names;
-    state.namesAt = Date.now();
+    setNames(names);
     save();
-    if (first) go(cloud.cloudReady && !cloud.signedIn() ? '#/pin' : live().length ? '#/' : '#/new');
+    if (first) go(live().length ? '#/' : '#/new');
     else {
       render({ keepScroll: true });
       toast('Names saved.');
@@ -923,6 +1010,9 @@ document.addEventListener('input', (e) => {
     ui.find = extra.name = e.target.value.trim(); // if it isn't here, it's the one to add
     return redrawList();
   }
+  // Suggest a shelf name from yours, until you type one.
+  if (e.target.id === 'shelf-name') e.target.dataset.typed = 'yes';
+  if (/^name-[ab]$/.test(e.target.id) && $('#shelf-name') && !$('#shelf-name').dataset.typed) $('#shelf-name').value = suggestName([$('#name-a').value, $('#name-b').value]);
   if (e.target.id === 'book-name') draft.label = e.target.value;
   if (e.target.id === 'shop-name') extra.name = e.target.value;
   if (e.target.id !== 'place-search') return;
@@ -980,6 +1070,7 @@ document.addEventListener('change', async (e) => {
 
 addEventListener('hashchange', (e) => {
   closeForm();
+  ui.link = null;
   // A search belongs to the book it was typed in.
   const bookOf = (url) => url.split('#/book/')[1]?.split('/')[0];
   if (bookOf(e.oldURL) !== bookOf(e.newURL)) {
@@ -1008,7 +1099,13 @@ async function addPhotos(files) {
   const form = ui.editing;
   const label = $('.shot.add .empty');
   if (label) label.textContent = 'Adding…';
+  const max = cloud.signedIn() ? cloud.shelf().photos || 100 : Infinity;
   for (const f of files.slice(0, MAX_PHOTOS - ui.photos.length)) {
+    const before = ui.base?.photos || [];
+    if (photosIn(live()).filter((id) => !before.includes(id)).length + ui.photos.length >= max) {
+      toast(`Your shelf holds ${max} photos, and it’s full. Take one out of an older visit to make room.`);
+      break;
+    }
     try {
       const blob = await store.shrink(f);
       if (ui.editing !== form) return; // the form was closed meanwhile
@@ -1031,7 +1128,7 @@ function drawPrints() {
 function refresh() {
   const { kind, sid } = current();
   const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
-  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join'].includes(kind) || sid === 'add') return;
+  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join', 'invite', 'try'].includes(kind) || sid === 'add') return;
   if (ui.drawn !== snapshot()) render({ keepScroll: true });
 }
 
@@ -1047,6 +1144,7 @@ const sync = makeSync({
     ui.status = status;
     for (const el of document.querySelectorAll('.status')) el.textContent = STATUS[status];
     if (status === 'signed_out') refresh();
+    if (status === 'ok' && $('#waiting')) render();
   },
 });
 
@@ -1070,31 +1168,50 @@ async function usePin(data, form) {
   const { mode } = form.dataset;
   const btn = $('#pin-go');
   if (!btn) return;
+  const [name, pin] = [data.get('shelf'), data.get('pin')];
+  const names = mode === 'start' && bothNames(data);
+  $('#problem').textContent = mode === 'start' && !names ? 'Add both names first.' : '';
+  if (mode === 'start' && !names) return;
   btn.disabled = true;
-  $('#problem').textContent = '';
   try {
     if (mode === 'change') {
-      await cloud.changePin(data.get('pin'));
+      await cloud.changePin(pin);
       go('#/us');
       return toast('PIN changed. Type the new one on your other devices.');
     }
-    await cloud.enter(data.get('pin'), mode === 'choose');
-    ui.started = true;
+    if (mode === 'name') {
+      await cloud.rename(name);
+      go('#/us');
+      return toast(`Your shelf is called ${cloud.shelf().name}.`);
+    }
+    await alone(async () => {
+      const was = cloud.shelf().id;
+      if (mode === 'enter') await cloud.enter(name, pin);
+      else await cloud.join(ui.invite.code, name || '', pin);
+      if (was && was !== cloud.shelf().id) await emptyDevice(); // what's here belongs to the shelf it was signed in to before
+      if (names) {
+        setNames(names);
+        store.save(state);
+      }
+    });
+    ui.invite = null;
     const ok = await runSync();
     go('#/');
-    toast(ok ? 'Done. Your shelf is up to date on this device.' : 'You’re in. We’ll sync as soon as we can reach your shelf.');
+    if (mode !== 'start') toast(ok ? 'Done. Your shelf is up to date on this device.' : 'You’re in. We’ll sync as soon as we can reach your shelf.');
   } catch (e) {
-    // Someone chose a PIN first, or it was cleared: show the other form.
-    if (['already_chosen', 'not_chosen', 'signed_out'].includes(e.code)) {
-      ui.started = e.code !== 'not_chosen';
-      render();
+    if (e.code === 'no_invite' && mode !== 'enter') {
+      ui.invite = { code: ui.invite.code };
+      return render();
     }
+    if (e.code === 'signed_out') render();
     if ($('#pin-go')) $('#pin-go').disabled = false;
     if ($('#problem')) $('#problem').textContent = cloud.plain(e);
-    $('#pin')?.select();
+    $(['bad_name', 'name_taken'].includes(e.code) ? '#shelf-name' : '#pin')?.select();
   }
 }
 
+const refreshShelf = () => cloud.cloudReady && cloud.signedIn() && cloud.refreshShelf().then((isNew) => isNew && refresh()).catch(() => {});
+addEventListener('online', refreshShelf);
 addEventListener('online', runSync);
 addEventListener('focus', runSync);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && runSync());
@@ -1102,4 +1219,5 @@ setInterval(() => document.visibilityState === 'visible' && runSync(), 20000);
 
 render();
 runSync();
+refreshShelf();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
