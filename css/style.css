@@ -276,6 +276,13 @@ li.small { padding: 14px 18px; }
 .panel { background: #fff; border-radius: 16px; padding: 24px; margin-bottom: 18px; }
 .panel label:not(.btn) { margin-bottom: 14px; }
 .panel .trash { margin: 18px 0 0; }
+.panel h3 { margin: 0; font-size: 17px; }
+.panel .asks { margin: 10px 0 22px; border-bottom: 1.5px solid var(--line); }
+.asks li { flex-wrap: wrap; }
+.asks span { min-width: 0; overflow-wrap: anywhere; }
+.asks .row { margin: 0; }
+.asks q { display: block; margin-top: 4px; white-space: pre-line; color: var(--soft); }
+.trap { position: absolute; left: -9999px; }
 .panel .trash + .small, .panel .row + .small, .panel .big + .small { margin: 16px 0 0; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: end; }
 

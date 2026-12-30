@@ -22,6 +22,7 @@ Make a book for home, a new city or a single neighborhood. Choose the spot on a 
 
 The host is the couple who run this copy of the app. Only the host sees "Other couples" on the "Us" page.
 
+- **Requests:** anyone can ask for an invite from the welcome page. The host gets an email, then approves or declines on the "Us" page. Approving emails them their link. Requests are private to the host and are deleted once answered, or after 60 days. There can be one open request per address and 20 new ones a day.
 - **Invite a couple** makes a link that works once, for 30 days. They fill in their names, a shelf name and a PIN, and they're in. No email is needed.
 - **Forgot PIN:** any device that's still in can choose a new PIN on the "Us" page. If none is, the host taps "Forgot PIN" next to that couple and sends them the link it makes.
 - **Photos** are what fill the space. Each couple can keep 100 and the host 500, and all shelves together stop at 300 MB, so the other apps in the same project always have room. To give one couple more: `update public.two_sugars_shelves set photos_allowed = 200 where name = 'sam-and-alex';`
@@ -36,6 +37,7 @@ In a [Supabase](https://supabase.com) database shared with other projects, in ta
 - `two_sugars_shelves` holds one row per couple, with the PIN scrambled. `two_sugars_books` holds one row per book, plus each couple's names. `two_sugars_photos` holds the pictures. `two_sugars_history` keeps the last 30 versions of each book, in case something needs undoing by hand in the Supabase dashboard.
 - The database decides which shelf a device may see from the key it got when it signed in, so one couple can't ask for another's. Whoever looks after the database can see everything in it.
 - Ten wrong PINs in an hour stop anyone new from getting in to that shelf until the hour is up. Devices that are already in keep working.
+- Two emails are sent, both by [`supabase/functions/two-sugars`](supabase/functions/two-sugars/index.ts) through [Resend](https://resend.com): the request to the host, and the invite to whoever asked. The top of that file lists its settings.
 - For a copy of your own, use "Save a backup" on the "Us" page once or twice a year.
 
 ## Add your own ideas

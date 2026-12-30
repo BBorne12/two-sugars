@@ -82,6 +82,15 @@ create table public.two_sugars_history (
   primary key (shelf, id, rev)
 );
 
+-- People asking for an invite. Only the host can read these. They go once answered, or after 60 days.
+create table public.two_sugars_requests (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  email text not null unique,
+  note text not null default '',
+  asked_at timestamptz not null default now()
+);
+
 -- ==== Everything below is rules, not data ====
 
 -- "Sam & Alex" and "sam-and-alex" are the same name: only letters, numbers and single dashes count.
@@ -227,14 +236,58 @@ begin
   return jsonb_build_object('invite', secret);
 end $$;
 
--- For the host: who has a shelf, and how full the space for photos is. Never what's on their shelves.
-create function public.two_sugars_couples() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+-- Ask for an invite. Only the email function (supabase/functions/two-sugars) may call this, so the public key can't be
+-- used to find out who has asked. One open request per address, and 20 new ones a day in all.
+create function public.two_sugars_ask(who text, email text, note text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  tidy_who text := trim(regexp_replace(who, '[[:space:][:cntrl:]]+', ' ', 'g'));
+  tidy_email text := lower(trim(email));
+  mine uuid;
+begin
+  if tidy_who is null or char_length(tidy_who) not between 1 and 60 then return jsonb_build_object('problem', 'bad_who'); end if;
+  if tidy_email is null or char_length(tidy_email) > 200 or tidy_email !~ '^[^[:space:][:cntrl:]@<>(),;:"]+@[^[:space:][:cntrl:]@<>(),;:"]+\.[^[:space:][:cntrl:]@<>(),;:".]{2,}$' then
+    return jsonb_build_object('problem', 'bad_email');
+  end if;
+  lock table public.two_sugars_requests in share row exclusive mode; -- so many at once can't slip past the count
+  delete from public.two_sugars_requests where asked_at < now() - interval '60 days';
+  if exists (select 1 from public.two_sugars_requests r where r.email = tidy_email) then return jsonb_build_object('new', false); end if;
+  if (select count(*) from public.two_sugars_requests where asked_at > now() - interval '1 day') >= 20 then return jsonb_build_object('problem', 'busy_today'); end if;
+  insert into public.two_sugars_requests (name, email, note) values (tidy_who, tidy_email, left(trim(coalesce(note, '')), 500));
+  return jsonb_build_object('new', true, 'name', tidy_who, 'email', tidy_email);
+end $$;
+
+-- For the host: make the invite for a request. It stays on the list until the email has gone, so it can be tried again.
+create function public.two_sugars_approve(request uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  asked public.two_sugars_requests;
 begin
   perform public.two_sugars_host_only();
+  select * into asked from public.two_sugars_requests where id = request;
+  if not found then return jsonb_build_object('problem', 'no_request'); end if;
+  return public.two_sugars_invite() || jsonb_build_object('name', asked.name, 'email', asked.email);
+end $$;
+
+-- For the host: take a request off the list, because it was answered or declined.
+create function public.two_sugars_drop_request(request uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.two_sugars_host_only();
+  delete from public.two_sugars_requests where id = request;
+end $$;
+
+-- For the host: who has a shelf, who is asking for one, and how full the space for photos is. Never what's on their shelves.
+create function public.two_sugars_couples() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.two_sugars_host_only();
+  delete from public.two_sugars_requests where asked_at < now() - interval '60 days';
   return jsonb_build_object(
     'couples', (select coalesce(jsonb_agg(jsonb_build_object('name', s.name, 'photos', (select count(*) from public.two_sugars_photos p where p.shelf = s.id)) order by s.added_at), '[]')
                 from public.two_sugars_shelves s where not s.host),
+    'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name, 'email', r.email, 'note', r.note) order by r.asked_at), '[]')
+                 from public.two_sugars_requests r),
     'used', pg_total_relation_size('public.two_sugars_photos'),
     'space', public.two_sugars_photo_space());
 end $$;
@@ -281,24 +334,27 @@ create trigger two_sugars_room before insert on public.two_sugars_photos for eac
 
 alter table public.two_sugars_books enable row level security;
 alter table public.two_sugars_photos enable row level security;
-alter table public.two_sugars_history enable row level security; -- these four have no policies: nobody gets in
+alter table public.two_sugars_history enable row level security; -- these five have no policies: nobody gets in
 alter table public.two_sugars_shelves enable row level security;
 alter table public.two_sugars_invites enable row level security;
 alter table public.two_sugars_devices enable row level security;
+alter table public.two_sugars_requests enable row level security;
 
-revoke all on public.two_sugars_books, public.two_sugars_photos, public.two_sugars_history, public.two_sugars_shelves, public.two_sugars_invites, public.two_sugars_devices
+revoke all on public.two_sugars_books, public.two_sugars_photos, public.two_sugars_history, public.two_sugars_shelves, public.two_sugars_invites, public.two_sugars_devices, public.two_sugars_requests
   from public, anon, authenticated;
 revoke all on function public.two_sugars_hash(text), public.two_sugars_shelf(), public.two_sugars_tidy(text), public.two_sugars_about(), public.two_sugars_let_in(uuid),
   public.two_sugars_enter(text, text), public.two_sugars_open_invite(text), public.two_sugars_join(text, text, text), public.two_sugars_change_pin(text),
   public.two_sugars_rename(text), public.two_sugars_leave(), public.two_sugars_photo_space(), public.two_sugars_host_only(), public.two_sugars_invite(text),
-  public.two_sugars_couples(), public.two_sugars_changed(), public.two_sugars_room() from public, anon, authenticated;
+  public.two_sugars_couples(), public.two_sugars_ask(text, text, text), public.two_sugars_approve(uuid), public.two_sugars_drop_request(uuid),
+  public.two_sugars_changed(), public.two_sugars_room() from public, anon, authenticated;
 
 -- What the app may do: look, add and change, on its own shelf. It can never delete a book or a photo.
 grant select, insert (id, data), update (data) on public.two_sugars_books to anon;
 grant select, insert (id, jpeg) on public.two_sugars_photos to anon;
 grant execute on function public.two_sugars_shelf(), public.two_sugars_about(), public.two_sugars_enter(text, text), public.two_sugars_open_invite(text),
   public.two_sugars_join(text, text, text), public.two_sugars_change_pin(text), public.two_sugars_rename(text), public.two_sugars_leave(),
-  public.two_sugars_invite(text), public.two_sugars_couples() to anon;
+  public.two_sugars_invite(text), public.two_sugars_couples(), public.two_sugars_approve(uuid), public.two_sugars_drop_request(uuid) to anon;
+grant execute on function public.two_sugars_ask(text, text, text) to service_role;
 
 create policy "two sugars: look" on public.two_sugars_books for select to anon using (shelf = (select public.two_sugars_shelf()));
 create policy "two sugars: add" on public.two_sugars_books for insert to anon with check (shelf = (select public.two_sugars_shelf()));

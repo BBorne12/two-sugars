@@ -33,7 +33,7 @@ async function call(path, { method = 'GET', body, headers = {}, ms = 30000 } = {
   const { device } = session();
   let res;
   try {
-    res = await fetch(`${CLOUD.url}/rest/v1/${path}`, {
+    res = await fetch(`${CLOUD.url}/${path.startsWith('functions/') ? path : `rest/v1/${path}`}`, {
       method,
       cache: 'no-store',
       headers: {
@@ -64,11 +64,14 @@ async function call(path, { method = 'GET', body, headers = {}, ms = 30000 } = {
   throw new CloudError(data?.message || `HTTP ${res.status}`, res.status, data?.code || '');
 }
 
-async function ask(name, body = {}) {
-  const r = await call(`rpc/two_sugars_${name}`, { method: 'POST', body });
+async function post(path, body) {
+  const r = await call(path, { method: 'POST', body });
   if (r?.problem) throw new CloudError(r.problem, 400, r.problem);
   return r;
 }
+const ask = (name, body = {}) => post(`rpc/two_sugars_${name}`, body);
+/** The function that sends emails: see supabase/functions/two-sugars. */
+const mail = (body) => post('functions/v1/two-sugars', body);
 
 const letIn = ({ key, ...about }) => keep({ device: key, shelf: about });
 export const enter = async (shelf_name, code) => letIn(await ask('enter', { shelf_name, code }));
@@ -88,7 +91,13 @@ async function learn(about) {
 export const refreshShelf = () => learn(ask('about'));
 export const rename = (shelf_name) => learn(ask('rename', { shelf_name }));
 
+/** Ask the host for an invite: { name, email, note, website }, where website is a trap for bots. */
+export const requestInvite = (fields) => mail({ do: 'ask', ...fields });
+
 // For the host only.
+/** Emails an invite to someone who asked. If the email didn't go, hands back the link: { sent, email, invite }. */
+export const approve = (id) => mail({ do: 'approve', id });
+export const dropRequest = (request) => ask('drop_request', { request });
 export const invite = async (for_name) => (await ask('invite', for_name ? { for_name } : {})).invite;
 export const couples = () => ask('couples');
 
@@ -105,6 +114,10 @@ const PLAIN = {
   too_many: 'Too many wrong tries. Wait an hour, then try again. Devices that are already in still work.',
   bad_name: 'A shelf name needs 3 to 40 letters or numbers.',
   name_taken: 'Another couple has that name. Try adding something to it.',
+  bad_who: 'Add your name first.',
+  bad_email: 'That email address doesn’t look right.',
+  busy_today: 'Lots of people have asked today. Try again tomorrow.',
+  no_request: 'That request has already been answered.',
   no_invite: 'This link has already been used, or it’s more than 30 days old.',
 };
 export const plain = (e) => PLAIN[e.code] || 'Something went wrong. Try again in a moment.';

@@ -14,7 +14,8 @@ const ui = {
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
   sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
   map: null, urls: [], drawn: '', status: '',
-  invite: null, link: null, couples: null, // the invite you opened; the one you made; who else has a shelf
+  invite: null, link: null, couples: null, // the invite you opened; the one you made; who else has a shelf, or wants one
+  asked: '', // where you asked for an invite to be sent
 };
 const live = () => state.books.filter((b) => !b.deleted);
 const visitKey = (book, shop, id) => `${book.id}/${shop.id}/${id}`;
@@ -146,7 +147,21 @@ const tryIt = () => hero(`<form id="names-form" class="names">${nameBoxes()}<but
 function welcome() {
   if (!cloud.cloudReady) return tryIt();
   return hero(`<form id="pin-form" class="names" data-mode="enter">${shelfBox(cloud.shelf().name || '')}${pinBox()}${PROBLEM}<button id="pin-go">Open our shelf</button></form>`,
-    'No shelf yet? It’s by invitation for now, so ask whoever told you about Two Sugars for a link. Or <a href="#/try">try it on this device only</a>.');
+    'No shelf yet? <a href="#/ask">Request an invite</a>, or <a href="#/try">try it on this device only</a>.');
+}
+
+/** Ask the host for an invite. */
+function askPage() {
+  if (ui.asked) return `<section class="wrap narrow"><h1 tabindex="-1">Request sent</h1><p>If you’re in, your invite will arrive at <b>${esc(ui.asked)}</b>. It comes from Two Sugars at classclaim.cc, so check your spam folder if you don’t see it.</p><a class="btn" href="#/try">Try it on this device meanwhile</a></section>`;
+  return `<section class="wrap narrow"><h1 tabindex="-1">Request an invite</h1>
+    <form id="ask-form" class="panel"><p>Two Sugars is by invitation for now. Say who you are, and you’ll get an email with a link to set up a shelf for the two of you.</p>
+      <label for="ask-name">Your name<input id="ask-name" name="name" maxlength="60" autocomplete="name" required></label>
+      <label for="ask-email">Email<input id="ask-email" name="email" type="email" maxlength="200" autocomplete="email" required></label>
+      <label for="ask-note">Anything you’d like to add (optional)<textarea id="ask-note" name="note" rows="3" maxlength="500"></textarea></label>
+      <div class="trap" aria-hidden="true"><label for="ask-website">Leave this empty<input id="ask-website" name="website" tabindex="-1" autocomplete="off"></label></div>
+      ${PROBLEM}<button class="big" id="ask-go">Send request</button>
+      <p class="small">Your name and email are only used to answer you. They come off our list once you’re answered, or after 60 days.</p>
+      <p class="end"><a href="#/">Not now</a></p></form></section>`;
 }
 
 /** Signed in, but the shelf hasn't arrived yet. */
@@ -419,7 +434,7 @@ function syncLine() {
   const card = (to, title, text, go) => `<a class="due keep" href="${to}"><span><b>${title}</b>${text}</span><span class="go">${go}</span></a>`;
   if (cloud.signedIn()) return (cloud.shelf().name === null ? card('#/pin/name', 'Give your shelf a name', 'You’ll sign in with it, and your PIN, on any new device.', 'Name it') : '') + statusText();
   if (cloud.shutOut()) return card('#/pin', 'Your PIN was changed', 'Type the new one to keep your devices in sync.', 'Sign in');
-  return card('#/pin', 'This shelf is only on this device', 'To keep it for good and open it anywhere, open an invite link here, or sign in to a shelf you already have.', 'Sign in');
+  return card('#/pin', 'This shelf is only on this device', 'Sign in to a shared shelf, or request an invite, to keep it for good and open it anywhere.', 'Sign in');
 }
 const bothPhones = () =>
   cloud.signedIn() && cloud.shelf().name
@@ -428,7 +443,7 @@ const bothPhones = () =>
 
 function pinPanel() {
   if (!cloud.cloudReady) return '';
-  if (!cloud.signedIn()) return `<div class="panel"><h2>Every device</h2><p>A shared shelf keeps your books and photos on every phone, tablet and computer. It’s by invitation for now: open your invite link on this device, or sign in if you already have a shelf.</p><a class="btn" href="#/pin">Sign in</a></div>`;
+  if (!cloud.signedIn()) return `<div class="panel"><h2>Every device</h2><p>A shared shelf keeps your books and photos on every phone, tablet and computer. Open your invite link on this device, or sign in if you already have a shelf.</p><div class="row"><a class="btn" href="#/pin">Sign in</a><a class="btn quiet" href="#/ask">Request an invite</a></div></div>`;
   const { name, photos = 100 } = cloud.shelf();
   return `<div class="panel"><h2>Every device</h2><p>${name ? `To open this shelf on another phone, tablet or computer, open Two Sugars there and type the shelf name <b>${esc(name)}</b> and your PIN.` : 'Give your shelf a name. You’ll sign in with it, and your PIN, on any new device.'}</p>
     <p>${plural(photosIn(live()).length, 'photo')} so far. Your shelf holds ${photos}.</p>${statusText()}
@@ -445,7 +460,7 @@ function pinPage(sub) {
     change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', pinBox('New PIN'), 'Save the new PIN', 'Keep the old one'],
     name: [name ? 'Rename your shelf' : 'Name your shelf', 'You’ll sign in with this name, and your PIN, on any new device. Devices that are already in stay in.', shelfBox(name || suggestName(state.names)), 'Save this name', 'Not now'],
   }[mode];
-  return pinForm(mode, title, text, boxes, button, `<p class="end"><a href="${mode === 'enter' ? '#/' : '#/us'}">${leave}</a></p>`);
+  return pinForm(mode, title, text, boxes, button, `<p class="end">${mode === 'enter' && !cloud.shutOut() ? '<a href="#/ask">Request an invite</a>' : ''}<a href="${mode === 'enter' ? '#/' : '#/us'}">${leave}</a></p>`);
 }
 const pinForm = (mode, title, text, boxes, button, end = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
     <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>${boxes}${PROBLEM}<button class="big" id="pin-go">${button}</button>${end}</form></section>`;
@@ -460,7 +475,7 @@ function invitePage(code) {
     return page('One moment', 'Opening your invite…');
   }
   const { starts, name } = ui.invite;
-  if (starts === undefined) return page('This link has run out', 'It works once, for 30 days. If your partner already used it to set up your shelf, sign in with the shelf name and PIN they chose. Otherwise, ask for a new link.', '<a class="btn" href="#/pin">Sign in</a>');
+  if (starts === undefined) return page('This link has run out', 'It works once, for 30 days. If your partner already used it to set up your shelf, sign in with the shelf name and PIN they chose. Otherwise, ask for a new one.', '<div class="row"><a class="btn" href="#/pin">Sign in</a><a class="btn quiet" href="#/ask">Request an invite</a></div>');
   if (!starts) return pinForm('reset', 'Choose a new PIN', `This is for the shelf <b>${esc(name)}</b>. Your books are safe. Any other devices will ask for the new PIN.`, pinBox('New PIN'), 'Save and open our shelf');
   return pinForm('start', 'Set up your shelf', 'One shelf for the two of you. You’ll both sign in with its name and PIN, on as many phones and computers as you like.',
     `<div class="pair">${nameBoxes(state.names || undefined)}</div>${shelfBox(suggestName(state.names))}${pinBox('Choose a six-digit PIN')}`, 'Create our shelf',
@@ -484,9 +499,12 @@ function couplesPanel() {
   if (!cloud.signedIn() || !cloud.shelf().host) return '';
   const { link, couples: c } = ui;
   const mb = (n) => Math.round(n / 1048576);
+  const asking = (r) => `<li><span><b>${esc(r.name)}</b><a href="mailto:${esc(encodeURIComponent(r.email))}">${esc(r.email)}</a>${r.note ? `<q>${esc(r.note)}</q>` : ''}</span>
+      <span class="row"><button data-act="approve" data-id="${r.id}">Approve</button><button class="quiet" data-act="decline" data-id="${r.id}" data-name="${esc(r.name)}">Decline</button></span></li>`;
   return `<div class="panel" id="couples"><h2>Other couples</h2>
+    ${c?.requests?.length ? `<h3>${plural(c.requests.length, 'request')} for an invite</h3><ul class="trash asks">${c.requests.map(asking).join('')}</ul>` : ''}
     <p>Each couple gets a private shelf of their own. An invite link works once, for 30 days.</p>
-    ${link ? `<label for="invite-link">${link.name ? `Send this to ${esc(link.name)}, so they can choose a new PIN` : 'Send this to the couple you’re inviting'}<input id="invite-link" readonly value="${esc(link.url)}"></label>` : ''}
+    ${link ? `<label for="invite-link">${link.name ? `Send this to ${esc(link.name)}, so they can choose a new PIN` : link.to ? `Send this to ${esc(link.to)}` : 'Send this to the couple you’re inviting'}<input id="invite-link" readonly value="${esc(link.url)}"></label>` : ''}
     <div class="row">${link ? `<button data-act="send-link">${canShare() ? 'Send it' : 'Copy the link'}</button>` : ''}<button class="${link ? 'quiet' : ''}" data-act="invite">${link ? 'Make another invite' : 'Invite a couple'}</button></div>
     ${c?.couples.length ? `<ul class="trash">${c.couples.map((x) => `<li><span><b>${esc(x.name)}</b>${plural(x.photos, 'photo')}</span><button class="quiet" data-act="invite" data-name="${esc(x.name)}">Forgot PIN</button></li>`).join('')}</ul>` : ''}
     ${c ? `<p class="small">Everyone’s photos together take up ${mb(c.used)} of the ${mb(c.space)} MB set aside for them.</p>` : ''}</div>`;
@@ -521,6 +539,7 @@ async function render({ keepScroll = false } = {}) {
   if (kind === 'us') html = us();
   else if (kind === 'pin' && cloud.cloudReady) html = pinPage(route()[1]);
   else if (kind === 'invite' && cloud.cloudReady) html = invitePage(route()[1]);
+  else if (kind === 'ask' && cloud.cloudReady) html = cloud.signedIn() ? us() : askPage();
   else if (!state.names) html = cloud.signedIn() && ui.status !== 'ok' ? waiting() : cloud.signedIn() || kind === 'try' ? tryIt() : welcome();
   else if (kind === 'new') html = newBook();
   else if (kind === 'book') html = !book || (sid && sid !== 'add' && !shop) ? missing() : sid === 'add' ? addView(book) : shop ? shopView(book, shop) : bookView(book);
@@ -829,6 +848,27 @@ const actions = {
       toast(cloud.plain(e));
     }
   },
+  async approve(btn) {
+    for (const b of btn.parentNode.children) b.disabled = true;
+    btn.textContent = 'Sending…';
+    try {
+      const { sent, email, invite } = await cloud.approve(btn.dataset.id);
+      if (sent) toast(`Invite sent to ${email}.`);
+      else {
+        ui.link = { name: '', to: email, url: `${location.origin}${location.pathname}#/invite/${invite}` };
+        toast('The email didn’t go out. You can send them the link yourself.');
+      }
+    } catch (e) {
+      toast(cloud.plain(e));
+    }
+    await loadCouples();
+    drawCouples();
+  },
+  async decline(btn) {
+    if (!(await ask(`Decline ${btn.dataset.name}’s request? They won’t get an email about it.`, 'Decline'))) return;
+    await cloud.dropRequest(btn.dataset.id).catch((e) => toast(cloud.plain(e)));
+    await loadCouples();
+  },
   'send-link': () => send(ui.link.name ? 'Choose a new PIN for Two Sugars' : 'Your own shelf on Two Sugars', ui.link.url, 'Link copied. It works once, for 30 days.'),
   async 'sign-out'() {
     if (cloud.shelf().name === null) {
@@ -899,6 +939,19 @@ const forms = {
     return join(text);
   },
   'pin-form': usePin,
+  async 'ask-form'(data) {
+    const btn = $('#ask-go');
+    btn.disabled = true;
+    $('#problem').textContent = '';
+    try {
+      await cloud.requestInvite(Object.fromEntries(data));
+      ui.asked = data.get('email').trim();
+      if (current().kind === 'ask') render();
+    } catch (e) {
+      btn.disabled = false;
+      $('#problem').textContent = cloud.plain(e);
+    }
+  },
   async 'visit-form'(data) {
     if (ui.saving) return;
     ui.saving = true;
@@ -1071,6 +1124,7 @@ document.addEventListener('change', async (e) => {
 addEventListener('hashchange', (e) => {
   closeForm();
   ui.link = null;
+  ui.asked = '';
   // A search belongs to the book it was typed in.
   const bookOf = (url) => url.split('#/book/')[1]?.split('/')[0];
   if (bookOf(e.oldURL) !== bookOf(e.newURL)) {
@@ -1128,7 +1182,7 @@ function drawPrints() {
 function refresh() {
   const { kind, sid } = current();
   const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
-  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join', 'invite', 'try'].includes(kind) || sid === 'add') return;
+  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join', 'invite', 'try', 'ask'].includes(kind) || sid === 'add') return;
   if (ui.drawn !== snapshot()) render({ keepScroll: true });
 }
 

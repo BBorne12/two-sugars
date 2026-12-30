@@ -1,10 +1,10 @@
 // Attacks the real database rules. Needs a local Supabase with database/two_sugars.sql freshly run in it, plus:
 //   insert into public.two_sugars_invites (fingerprint, host) values (public.two_sugars_hash('long-secret'), true);
-//   CLOUD_URL=http://127.0.0.1:... CLOUD_KEY=... npm test
+//   CLOUD_URL=http://127.0.0.1:... CLOUD_KEY=... CLOUD_SECRET=... npm test   (the secret is the local service key)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { CLOUD_URL: url, CLOUD_KEY: key } = process.env;
+const { CLOUD_URL: url, CLOUD_KEY: key, CLOUD_SECRET: secret } = process.env;
 const local = /^http:\/\/(127\.0\.0\.1|localhost):/.test(url || ''); // never against the real one
 
 const call = async (path, { method = 'GET', body, device, prefer } = {}) => {
@@ -13,6 +13,8 @@ const call = async (path, { method = 'GET', body, device, prefer } = {}) => {
   return { status: r.status, data: text ? JSON.parse(text) : null };
 };
 const rpc = (name, body = {}, device) => call(`rpc/two_sugars_${name}`, { method: 'POST', body, device });
+/** What the email function does when someone fills in the form. */
+const askFor = async (who, email, note = '') => (await (await fetch(`${url}/rest/v1/rpc/two_sugars_ask`, { method: 'POST', headers: { apikey: secret, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ who, email, note }) })).json());
 const enter = async (shelf_name, code) => (await rpc('enter', { shelf_name, code })).data;
 const join = async (invite, shelf_name, code) => (await rpc('join', { invite, shelf_name, code })).data;
 const back = { prefer: 'return=representation' };
@@ -90,7 +92,7 @@ test('each couple has a shelf only they can open', { skip: local ? false : 'need
   await t.test('nobody can delete, or see PINs, invites, devices or history', async () => {
     for (const device of [sam.key, host.key]) {
       for (const table of ['books', 'photos']) assert.equal((await call(`two_sugars_${table}?id=neq.none`, { method: 'DELETE', device })).status, 401, table);
-      for (const table of ['shelves', 'invites', 'devices', 'history']) assert.equal((await call(`two_sugars_${table}?select=*`, { device })).status, 401, table);
+      for (const table of ['shelves', 'invites', 'devices', 'history', 'requests']) assert.equal((await call(`two_sugars_${table}?select=*`, { device })).status, 401, table);
       for (const [name, body] of [['let_in', { to_shelf: cyShelf }], ['hash', { secret: 'x' }], ['host_only', {}], ['tidy', { name: 'x' }]]) assert.ok((await rpc(name, body, device)).status >= 400, name);
       assert.equal((await call('two_sugars_photos?id=eq.p1', { method: 'PATCH', body: { jpeg: 'zzz' }, device })).status, 401);
     }
@@ -101,6 +103,29 @@ test('each couple has a shelf only they can open', { skip: local ? false : 'need
     const r = (await rpc('couples', {}, host.key)).data;
     assert.deepEqual(r.couples, [{ name: 'sam-and-alex', photos: 1 }, { name: 'cy-and-zoë', photos: 2 }]);
     assert.ok(r.used > 0 && r.space === 300 * 1024 * 1024);
+  });
+  await t.test('requests for an invite: only the host sees them, and nobody can find out who asked', async () => {
+    assert.deepEqual(await askFor('  Kit\n Lee ', ' Kit@Example.com ', 'x'.repeat(600)), { new: true, name: 'Kit Lee', email: 'kit@example.com' });
+    assert.deepEqual(await askFor('Someone else', 'KIT@example.com'), { new: false }, 'one open request per address');
+    for (const [who, email, problem] of [['', 'a@b.co', 'bad_who'], [null, 'a@b.co', 'bad_who'], ['x'.repeat(61), 'a@b.co', 'bad_who'], ['A', 'nope', 'bad_email'], ['A', 'a@b', 'bad_email'], ['A', null, 'bad_email'], ['A', 'a@b.co, c@d.co', 'bad_email'], ['A', 'a@b.co\nBcc: c@d.co', 'bad_email'], ['A', '<a@b.co>', 'bad_email']])
+      assert.deepEqual(await askFor(who, email), { problem }, String(email));
+    for (const device of [undefined, sam.key, host.key]) assert.ok((await rpc('ask', { who: 'A', email: 'kit@example.com', note: '' }, device)).status >= 400, 'the public key can’t ask directly');
+    const { requests } = (await rpc('couples', {}, host.key)).data;
+    assert.deepEqual(requests.map((r) => [r.name, r.email, r.note.length]), [['Kit Lee', 'kit@example.com', 500]]);
+    const { id } = requests[0];
+    for (const name of ['approve', 'drop_request']) {
+      assert.equal((await rpc(name, { request: id }, sam.key)).status, 403, name);
+      assert.equal((await rpc(name, { request: id })).status, 401, name);
+    }
+    const yes = (await rpc('approve', { request: id }, host.key)).data;
+    assert.deepEqual([yes.name, yes.email], ['Kit Lee', 'kit@example.com']);
+    assert.equal((await rpc('open_invite', { invite: yes.invite })).data.starts, true);
+    assert.equal((await rpc('couples', {}, host.key)).data.requests.length, 1, 'stays until the email has gone');
+    await rpc('drop_request', { request: id }, host.key);
+    assert.equal((await rpc('approve', { request: id }, host.key)).data.problem, 'no_request');
+    const flood = await Promise.all(Array.from({ length: 30 }, (_, i) => askFor('Bot', `bot${i}@example.com`)));
+    assert.equal(flood.filter((r) => r.new).length, 20, 'twenty a day in all, even all at once');
+    assert.equal(flood.filter((r) => r.problem === 'busy_today').length, 10);
   });
   await t.test('a save based on an old version is refused, and adding twice is harmless', async () => {
     const put = (n) => call('two_sugars_books?id=eq.only-cy&rev=eq.1&select=rev', { method: 'PATCH', body: { data: { of: 'cy', n } }, device: cy.key, ...back });
