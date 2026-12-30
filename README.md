@@ -4,7 +4,7 @@ A scratch-off book of coffee dates for two, made from the coffee shops around yo
 
 Pick a place, at home or on a trip, and the app builds a book of 6, 12 or 24 sealed pages. Each page hides a real coffee shop and a challenge to do there. You see only a few hints: the mood, how long it takes, what it costs and how far away it is. Scratch the foil together, go, then come back and fill in the page with a photo, your ratings and what you want to remember.
 
-**Open it:** https://bborne12.github.io/two-sugars/
+**Open it:** https://2sugars.benborne.net/
 
 ## How it works
 
