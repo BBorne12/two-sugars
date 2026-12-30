@@ -74,6 +74,8 @@ legend { font-family: var(--display); font-size: 23px; padding: 0; margin-bottom
 #top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px var(--gutter); }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
 .brand span { font-size: 22px; white-space: nowrap; }
+.brand small { display: block; margin-top: 3px; font: 500 13.5px/1.2 Figtree, system-ui, sans-serif; color: var(--soft); }
+body:has(.hero) .brand small { display: none; } /* it is the headline there */
 nav { display: flex; gap: 4px; }
 nav a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 11px 12px; border-radius: 10px; white-space: nowrap; }
 nav a:hover { background: var(--foam); }

@@ -120,15 +120,15 @@ const beans = (n, label) =>
 // ---- Views ----
 
 function header() {
-  $('#top').innerHTML = `<a class="brand" href="#/">${logo()}<span>Two Sugars</span></a>
+  $('#top').innerHTML = `<a class="brand" href="#/">${logo()}<span>Two Sugars <small>Vacation coffee time</small></span></a>
     ${state.names ? '<nav><a href="#/new">New book</a><a href="#/us">Us</a></nav>' : ''}`;
 }
 
 function hero(form, small) {
   return `<section class="hero">
     <div class="hero-text">
-      <h1 tabindex="-1">A book for two of the coffee shops around you</h1>
-      <p>Make one for home, for a new city, or for a single neighborhood. See every shop nearby, go try them, and keep what you loved about each one.</p>
+      <h1 tabindex="-1">Vacation coffee time</h1>
+      <p>A book for two of the coffee shops around you, whether you’re away or at home. See every shop nearby, go try them, and keep what you loved about each one.</p>
       ${form}
       <p class="small">${small}</p>
     </div>
@@ -546,7 +546,7 @@ async function render({ keepScroll = false } = {}) {
   else html = shelf();
   app.innerHTML = html;
   ui.drawn = snapshot();
-  document.title = book ? `${shop ? shop.name : book.label} · Two Sugars` : 'Two Sugars';
+  document.title = book ? `${shop ? shop.name : book.label} · Two Sugars` : 'Two Sugars · Vacation coffee time';
   if (!keepScroll) {
     scrollTo(0, 0);
     $('h1', app)?.focus({ preventScroll: true });

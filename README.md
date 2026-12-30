@@ -1,5 +1,7 @@
 # Two Sugars
 
+**Vacation coffee time.**
+
 A book for two of the coffee shops around you: find them, try them, and keep what you loved.
 
 Make a book for home, a new city or a single neighborhood. Choose the spot on a map and how far you'll go, on foot or by car, and the book fills with the coffee shops there, closest first. Each shop has directions, up to five beans from each of you, and your visits: the date, photos, what you had and what you enjoyed. If you'd like something to do while you're there, it suggests an idea.

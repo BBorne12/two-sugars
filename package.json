@@ -1,6 +1,6 @@
 {
   "name": "two-sugars",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "A book for two of the coffee shops around you.",
   "private": true,
   "type": "module",

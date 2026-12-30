@@ -1,7 +1,7 @@
 {
   "name": "Two Sugars",
   "short_name": "Two Sugars",
-  "description": "A book for two of the coffee shops around you.",
+  "description": "Vacation coffee time. A book for two of the coffee shops around you.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
