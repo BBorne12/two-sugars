@@ -1,4 +1,4 @@
-// This device's copy of everything: books in localStorage, photos in IndexedDB. sync.js keeps it matched to your account.
+// This device's copy of everything: books in localStorage, photos in IndexedDB. sync.js keeps it matched to the shared shelf.
 // Also turns a book into a link, and everything into a backup file.
 import { cleanBook, cleanLog, mergeBook, newId } from './book.js';
 
@@ -27,18 +27,18 @@ export function save(state) {
   localStorage.setItem(KEY, JSON.stringify(state));
 }
 
-/** What this device and the account last agreed on. See sync.js. */
+/** What this device and the shared shelf last agreed on. See sync.js. */
 export function loadMeta() {
   try {
     const m = JSON.parse(localStorage.getItem(META));
-    return { uid: m?.uid || '', base: m?.base || {}, sent: m?.sent || [] };
+    return { base: m?.base || {}, sent: m?.sent || [] };
   } catch {
-    return { uid: '', base: {}, sent: [] };
+    return { base: {}, sent: [] };
   }
 }
 export const saveMeta = (m) => localStorage.setItem(META, JSON.stringify(m));
 
-/** Empty this device after signing out. Your account is not touched. */
+/** Empty this device. The shared shelf is not touched. */
 export async function clearDevice() {
   localStorage.removeItem(KEY);
   localStorage.removeItem(META);
@@ -156,7 +156,7 @@ const toDataUrl = (blob) =>
     r.readAsDataURL(blob);
   });
 
-/** `find` gets a photo from this device or the account. */
+/** `find` gets a photo from this device or the shared shelf. */
 export async function backup(state, find = getPhoto) {
   const photos = {};
   let missing = 0;

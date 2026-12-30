@@ -1,76 +1,88 @@
-// Attacks the real database rules. Needs the local Supabase:
-//   supabase start
-//   CLOUD_URL=http://127.0.0.1:45321 CLOUD_KEY=... CLOUD_MAIL=http://127.0.0.1:45324 npm test
+// Attacks the real database rules. Needs a local Supabase with database/two_sugars.sql freshly run in it:
+//   CLOUD_URL=http://127.0.0.1:... CLOUD_KEY=... npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { CLOUD_URL: url, CLOUD_KEY: key, CLOUD_MAIL: mail } = process.env;
+const { CLOUD_URL: url, CLOUD_KEY: key } = process.env;
 const local = /^http:\/\/(127\.0\.0\.1|localhost):/.test(url || ''); // never against the real one
-const opts = { skip: local && mail ? false : 'needs the local Supabase' };
 
-const call = async (path, { method = 'GET', body, token, prefer } = {}) => {
-  const r = await fetch(url + path, { method, redirect: 'manual', body: body && JSON.stringify(body), headers: { apikey: key, 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...(prefer && { Prefer: prefer }) } });
+const call = async (path, { method = 'GET', body, device, prefer } = {}) => {
+  const r = await fetch(`${url}/rest/v1/${path}`, { method, body: body && JSON.stringify(body), headers: { apikey: key, 'Content-Type': 'application/json', ...(device && { 'x-two-sugars': device }), ...(prefer && { Prefer: prefer }) } });
   const text = await r.text();
-  return { status: r.status, data: text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text };
+  return { status: r.status, data: text ? JSON.parse(text) : null };
 };
-async function person() {
-  const email = `test-${crypto.randomUUID()}@example.com`;
-  const password = crypto.randomUUID();
-  const up = await call('/auth/v1/signup', { method: 'POST', body: { email, password } });
-  assert.equal(up.status, 200, JSON.stringify(up.data));
-  assert.ok(!up.data.access_token, 'an account must be confirmed by email first');
-  const early = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
-  assert.equal(early.data.error_code, 'email_not_confirmed');
-  let msg;
-  for (let i = 0; i < 30 && !msg; i++) {
-    const found = await (await fetch(`${mail}/api/v1/search?query=${encodeURIComponent(`to:${email}`)}`)).json();
-    msg = found.messages?.[0];
-    if (!msg) await new Promise((r) => setTimeout(r, 200));
-  }
-  const { HTML } = await (await fetch(`${mail}/api/v1/message/${msg.ID}`)).json();
-  await fetch(HTML.match(/href="([^"]+verify[^"]+)"/)[1].replaceAll('&amp;', '&'), { redirect: 'manual' });
-  const signed = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
-  return { token: signed.data.access_token, id: signed.data.user.id };
-}
+const rpc = (name, body = {}, device) => call(`rpc/two_sugars_${name}`, { method: 'POST', body, device });
+const enter = async (code, choosing) => (await rpc('enter', { code, choosing })).data;
 
-test('the database keeps each account’s rows private and permanent', opts, async (t) => {
-  const [a, b] = await Promise.all([person(), person()]);
-  const add = (who, id, data) => call('/rest/v1/items?select=rev', { method: 'POST', body: { id, data }, token: who.token, prefer: 'return=representation' });
+test('the shelf only opens with the PIN', { skip: local ? false : 'needs a local Supabase' }, async (t) => {
+  const add = (device, id, data) => call('two_sugars_books?select=rev', { method: 'POST', body: { id, data }, device, prefer: 'return=representation' });
+  const books = (device) => call('two_sugars_books?select=id,rev', { device });
+  assert.equal((await rpc('started')).data, false, 'start with fresh tables');
+  assert.equal((await enter('123456')).problem, 'not_chosen');
+  for (const bad of ['12345', '1234567', 'abcdef', '', null]) assert.equal((await enter(bad, true)).problem, 'six_digits');
+
+  const race = await Promise.all([enter('482913', true), enter('482913', true)]);
+  assert.deepEqual(race.map((r) => r.problem || 'in').sort(), ['already_chosen', 'in']);
+  const a = race.find((r) => r.key).key;
+  const b = (await enter('482913')).key;
+  assert.equal((await rpc('started')).data, true);
   assert.equal((await add(a, 'book1', { note: 'secret' })).data[0].rev, 1);
-  assert.equal((await call('/rest/v1/photos', { method: 'POST', body: { id: 'p1', jpeg: 'abc' }, token: a.token, prefer: 'return=minimal' })).status, 201);
+  assert.equal((await call('two_sugars_photos', { method: 'POST', body: { id: 'p1', jpeg: 'abc' }, device: a, prefer: 'return=minimal' })).status, 201);
 
-  await t.test('a stranger with only the public key sees and writes nothing', async () => {
-    for (const table of ['items', 'photos', 'item_history']) assert.ok([401, 403, 404].includes((await call(`/rest/v1/${table}?select=*`)).status), table);
-    assert.ok([401, 403].includes((await call('/rest/v1/items', { method: 'POST', body: { id: 'x', data: {} } })).status));
+  await t.test('both devices see the same shelf', async () => {
+    assert.deepEqual((await books(b)).data, [{ id: 'book1', rev: 1 }]);
+    assert.equal((await call('two_sugars_photos?select=jpeg&id=eq.p1', { device: b })).data[0].jpeg, 'abc');
   });
-  await t.test('another account sees and changes nothing of yours', async () => {
-    assert.deepEqual((await call('/rest/v1/items?select=*', { token: b.token })).data, []);
-    assert.deepEqual((await call('/rest/v1/photos?select=*', { token: b.token })).data, []);
-    const hit = await call('/rest/v1/items?id=eq.book1&select=rev', { method: 'PATCH', body: { data: {} }, token: b.token, prefer: 'return=representation' });
-    assert.deepEqual(hit.data, []);
-    for (const table of ['items', 'photos']) {
-      const forged = await call(`/rest/v1/${table}`, { method: 'POST', body: { id: 'z', owner: a.id, ...(table === 'items' ? { data: {} } : { jpeg: 'x' }) }, token: b.token });
-      assert.equal(forged.status, 403, table);
+  await t.test('a stranger with only the public key gets nothing, and is told so', async () => {
+    for (const device of [undefined, 'guess', "' or true --"]) {
+      for (const table of ['books', 'photos']) {
+        const r = await call(`two_sugars_${table}?select=*`, { device });
+        assert.equal(r.status, 401);
+        assert.equal(r.data.message, 'two_sugars_locked');
+      }
+      assert.equal((await add(device, 'x', {})).status, 401);
+      assert.equal((await call('two_sugars_books?id=eq.book1', { method: 'PATCH', body: { data: {} }, device })).status, 401);
+      assert.equal((await rpc('change_pin', { code: '111111' }, device)).status, 401);
+      assert.equal((await rpc('leave', {}, device)).status, 204);
     }
-    assert.equal((await add(b, 'book1', { mine: true })).data[0].rev, 1); // same id, separate shelf
+    assert.equal((await books(a)).status, 200);
   });
-  await t.test('nobody can delete, not even you', async () => {
-    for (const table of ['items', 'photos']) assert.equal((await call(`/rest/v1/${table}?id=neq.none`, { method: 'DELETE', token: a.token })).status, 403, table);
-    assert.equal((await call('/rest/v1/photos?id=eq.p1', { method: 'PATCH', body: { jpeg: 'zzz' }, token: a.token })).status, 403);
-    assert.equal((await call('/rest/v1/item_history?select=*', { token: a.token })).status, 403);
+  await t.test('nobody can delete, or see the PIN, the devices or the history', async () => {
+    for (const table of ['books', 'photos']) assert.equal((await call(`two_sugars_${table}?id=neq.none`, { method: 'DELETE', device: a })).status, 401, table);
+    for (const table of ['pin', 'devices', 'history']) assert.equal((await call(`two_sugars_${table}?select=*`, { device: a })).status, 401, table);
+    assert.equal((await call('two_sugars_photos?id=eq.p1', { method: 'PATCH', body: { jpeg: 'zzz' }, device: a })).status, 401);
+    assert.notEqual((await rpc('fingerprint', {}, a)).status, 200);
+    assert.equal((await books(a)).data.length, 1);
+    assert.equal((await call('two_sugars_photos?select=jpeg', { device: a })).data[0].jpeg, 'abc');
   });
   await t.test('a save based on an old version is refused', async () => {
-    const put = (rev, n) => call(`/rest/v1/items?id=eq.book1&rev=eq.${rev}&select=rev`, { method: 'PATCH', body: { data: { n } }, token: a.token, prefer: 'return=representation' });
-    const both = await Promise.all([put(1, 'x'), put(1, 'y')]);
+    const put = (device, n) => call('two_sugars_books?id=eq.book1&rev=eq.1&select=rev', { method: 'PATCH', body: { data: { n } }, device, prefer: 'return=representation' });
+    const both = await Promise.all([put(a, 'x'), put(b, 'y')]);
     assert.deepEqual(both.map((r) => r.data.length).sort(), [0, 1]);
-    assert.equal((await call('/rest/v1/items?select=rev&id=eq.book1', { token: a.token })).data[0].rev, 2);
-    assert.equal((await call('/rest/v1/items?id=eq.book1', { method: 'PATCH', body: { rev: 99 }, token: a.token })).status, 403);
+    assert.equal((await books(a)).data[0].rev, 2);
+    assert.equal((await call('two_sugars_books?id=eq.book1', { method: 'PATCH', body: { rev: 99 }, device: a })).status, 401);
   });
-  await t.test('adding the same photo twice is harmless', async () => {
-    assert.equal((await call('/rest/v1/photos', { method: 'POST', body: { id: 'p1', jpeg: 'other' }, token: a.token })).status, 409);
-    assert.equal((await call('/rest/v1/photos?select=jpeg&id=eq.p1', { token: a.token })).data[0].jpeg, 'abc');
+  await t.test('adding the same thing twice is harmless', async () => {
+    assert.equal((await call('two_sugars_photos', { method: 'POST', body: { id: 'p1', jpeg: 'other' }, device: b })).status, 409);
+    assert.equal((await add(b, 'book1', {})).status, 409);
+    assert.equal((await call('two_sugars_photos?select=jpeg&id=eq.p1', { device: a })).data[0].jpeg, 'abc');
   });
-  await t.test('the daily check-in works without an account', async () => {
-    assert.equal((await call('/rest/v1/rpc/awake', { method: 'POST', body: {} })).status, 200);
+  await t.test('a new PIN shuts out the other devices, and the old PIN stops working', async () => {
+    assert.equal((await rpc('change_pin', { code: '12' }, a)).data.problem, 'six_digits');
+    assert.deepEqual((await rpc('change_pin', { code: '777001' }, a)).data, {});
+    assert.equal((await books(a)).status, 200);
+    assert.equal((await books(b)).status, 401);
+    assert.equal((await enter('482913')).problem, 'wrong_pin');
+    const again = (await enter('777001')).key;
+    assert.equal((await books(again)).status, 200);
+    await rpc('leave', {}, again);
+    assert.equal((await books(again)).status, 401);
+  });
+  await t.test('guessing is cut off after ten, even all at once, and devices already in carry on', async () => {
+    const guesses = await Promise.all(Array.from({ length: 25 }, (_, i) => enter(String(100000 + i))));
+    assert.equal(guesses.filter((g) => g.problem === 'wrong_pin').length, 10);
+    assert.equal(guesses.filter((g) => g.problem === 'too_many').length, 15);
+    assert.equal((await enter('777001')).problem, 'too_many');
+    assert.equal((await books(a)).status, 200);
   });
 });

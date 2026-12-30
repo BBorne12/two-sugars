@@ -162,6 +162,20 @@ test('a photo already in the account is not sent again', async () => {
   assert.equal(await b.sync.pending(), false);
 });
 
+test('if the database is ever emptied, a device fills it again', async () => {
+  const { cloud, a, b } = await pair();
+  a.log(0, 2000, { note: 'Keep me', photos: ['p1'] });
+  a.photos.set('p1', 'abc');
+  await settle(a, b);
+  cloud.rows.clear();
+  cloud.photos.clear();
+  await settle(b, a);
+  assert.equal(cloud.rows.size, 2);
+  assert.equal(cloud.photos.get('p1'), 'abc');
+  assert.equal(b.page(0).log.note, 'Keep me');
+  assert.deepEqual(a.state, b.state);
+});
+
 test('a deleted book leaves every device but is kept, and can come back', async () => {
   const { cloud, a, b } = await pair();
   b.log(0, 2000, { note: 'keep me' });

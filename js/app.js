@@ -10,7 +10,7 @@ import { scratchPanel } from './scratch.js';
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const state = store.load();
-const ui = { logging: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, urls: [], drawn: '', status: '', mailed: '' };
+const ui = { logging: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, urls: [], drawn: '', status: '', started: null };
 const live = () => state.books.filter((b) => !b.deleted);
 const pageKey = (book, page) => `${book.id}/${page.id}`;
 
@@ -101,7 +101,7 @@ function welcome() {
         <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" required></label>
         <button>Start our shelf</button>
       </form>
-      <p class="small">${cloud.cloudReady ? 'Already have a shelf on another device? <a href="#/account/in">Sign in</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>'}</p>
+      <p class="small">${cloud.cloudReady ? 'Already have a shelf on another device? <a href="#/pin">Type your PIN</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>'}</p>
     </div>
     <div class="hero-art">${tableScene()}</div>
   </section>`;
@@ -145,7 +145,7 @@ function shelf() {
       </dl>`
         : ''
     }
-    ${touch && books.length ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll sign in once more there.' : ''}</p>` : ''}
+    ${touch && books.length ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll type your PIN once more there.' : ''}</p>` : ''}
   </section>`;
 }
 
@@ -312,7 +312,7 @@ function us() {
   const [a, b] = state.names || ['', ''];
   const deleted = state.books.filter((x) => x.deleted);
   return `<section class="wrap narrow"><h1 tabindex="-1">The two of you</h1>
-    ${accountPanel()}
+    ${pinPanel()}
     ${
       state.names
         ? `<form id="names-form" class="panel"><h2>Names</h2><div class="pair">
@@ -334,53 +334,57 @@ function us() {
   </section>`;
 }
 
-// ---- Your account ----
+// ---- One shelf on every device ----
 
 const STATUS = {
-  '': 'Checking your account…',
-  busy: 'Saving to your account…',
-  ok: 'Saved to your account, on every device',
+  '': 'Checking for changes…',
+  busy: 'Saving…',
+  ok: 'Saved, and the same on every device',
   offline: 'No connection. This device will catch up when it’s back.',
   error: 'Couldn’t sync just now. We’ll keep trying.',
-  signed_out: 'Sign in again to keep syncing.',
+  signed_out: 'Type your PIN again to keep syncing.',
 };
 const statusText = () => `<p class="small status" role="status">${STATUS[ui.status]}</p>`;
 
 function syncLine() {
   if (!cloud.cloudReady) return '';
   if (cloud.signedIn()) return statusText();
-  const known = cloud.session()?.user;
-  return `<a class="due keep" href="#/account${known ? '/in' : ''}"><span><b>${known ? 'You’ve been signed out' : 'This shelf is only on this device'}</b>${known ? 'Sign in again to keep your devices in sync.' : 'Make an account to keep it for good and open it anywhere.'}</span><span class="go">${known ? 'Sign in' : 'Set it up'}</span></a>`;
+  const out = cloud.shutOut();
+  return `<a class="due keep" href="#/pin"><span><b>${out ? 'Your PIN was changed' : 'This shelf is only on this device'}</b>${out ? 'Type the new one to keep your devices in sync.' : 'Use a PIN to keep it for good and open it anywhere.'}</span><span class="go">${out ? 'Type PIN' : 'Set it up'}</span></a>`;
 }
 
-function accountPanel() {
+function pinPanel() {
   if (!cloud.cloudReady) return '';
-  if (!cloud.signedIn())
-    return `<div class="panel"><h2>Your account</h2><p>One account for the two of you keeps your books and photos on every device.</p><div class="row"><a class="btn" href="#/account">Make an account</a><a class="btn quiet" href="#/account/in">Sign in</a></div></div>`;
-  return `<div class="panel"><h2>Your account</h2><p>Signed in as <b>${esc(cloud.session().user.email)}</b>. Sign in with the same email and password on any other phone, tablet or computer.</p>${statusText()}
-    <div class="row"><button class="quiet" data-act="sync-now">Sync now</button><a class="btn quiet" href="#/account/password">Change password</a><button class="textbtn" data-act="sign-out">Sign out on this device</button></div></div>`;
+  if (!cloud.signedIn()) return `<div class="panel"><h2>Every device</h2><p>One PIN for the two of you keeps your books and photos on every phone, tablet and computer.</p><a class="btn" href="#/pin">Use a PIN</a></div>`;
+  return `<div class="panel"><h2>Every device</h2><p>To open this shelf on another phone, tablet or computer, open Two Sugars there and type your PIN.</p>${statusText()}
+    <div class="row"><button class="quiet" data-act="sync-now">Sync now</button><a class="btn quiet" href="#/pin/new">Change the PIN</a><button class="textbtn" data-act="sign-out">Remove from this device</button></div></div>`;
 }
 
-function account(sub) {
-  const shell = (title, body) => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>${body}</section>`;
-  const problem = '<p id="problem" class="problem" role="alert"></p>';
-  const show = '<label class="check"><input type="checkbox" id="show-password"><span>Show password</span></label>';
-  if (ui.mailed)
-    return shell('Check your email', `<div class="panel"><p>We sent a link to <b>${esc(ui.mailed)}</b>. Open it to finish, then come back here. It can take a few minutes, and it may land in spam.</p><div class="row"><a class="btn" href="#/account/in" data-act="mail-done">I’ve opened it</a></div></div>`);
-  if (sub === 'password' && cloud.signedIn())
-    return shell('Choose a new password', `<form id="password-form" class="panel"><input type="hidden" autocomplete="username" value="${esc(cloud.session().user.email)}"><label for="password">New password<input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></label>${show}${problem}<button>Save password</button></form>`);
-  const creating = sub !== 'in' && !cloud.session()?.user;
-  return shell(
-    creating ? 'Keep your shelf for good' : 'Sign in to your shelf',
-    `<form id="account-form" class="panel" data-mode="${creating ? 'new' : 'in'}">
-      <p>${creating ? 'Make one account for the two of you. Use the same email and password on every device you own, and your books, notes and photos will all be there.' : 'Use the email and password the two of you share.'}</p>
-      <label for="email">Email<input id="email" name="email" type="email" autocomplete="username" value="${esc(cloud.session()?.user?.email || '')}" required></label>
-      <label for="password">Password<input id="password" name="password" type="password" autocomplete="${creating ? 'new-password' : 'current-password'}" ${creating ? 'minlength="8"' : ''} required></label>
-      ${show}${problem}
-      <button class="big" id="account-go">${creating ? 'Make our account' : 'Sign in'}</button>
-      <p class="end"><a href="#/account${creating ? '/in' : ''}">${creating ? 'We already have an account' : 'Make a new account'}</a>${creating ? `<a href="${live().length ? '#/' : '#/new'}">Not now</a>` : '<button type="button" class="textbtn" data-act="forgot">Forgot the password?</button>'}</p>
-    </form>`,
-  );
+/** Type the PIN, choose the first one, or change it. */
+function pinPage(sub) {
+  const mode = cloud.signedIn() ? (sub === 'new' ? 'change' : '') : ui.started == null ? 'wait' : ui.started ? 'enter' : 'choose';
+  if (!mode) return us();
+  const [title, text, button] = {
+    wait: ['One moment', 'Looking for your shelf…', ''],
+    enter: ['Open your shelf', 'Type the PIN the two of you share. You only need to do this once on each device.', 'Open our shelf'],
+    choose: ['Choose a PIN', 'Pick six digits you’ll both remember. Type them once on each phone, tablet or computer, and your books, notes and photos will all be there.', 'Use this PIN'],
+    change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', 'Save the new PIN'],
+  }[mode];
+  if (mode === 'wait') findShelf();
+  return `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
+    <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>
+      ${button ? `<label for="pin">${mode === 'enter' ? 'PIN' : 'New PIN'}<input id="pin" name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" title="Six digits" autocomplete="off" required></label>` : ''}
+      <p id="problem" class="problem" role="alert"></p>
+      ${button ? `<button class="big" id="pin-go">${button}</button>` : ''}
+      <p class="end"><a href="${mode === 'change' ? '#/us' : live().length || !state.names ? '#/' : '#/new'}">${mode === 'change' ? 'Keep the old one' : 'Not now'}</a></p></form></section>`;
+}
+async function findShelf() {
+  try {
+    ui.started = await cloud.started();
+    if (current().kind === 'pin') render();
+  } catch (e) {
+    if ($('#problem')) $('#problem').textContent = cloud.plain(e);
+  }
 }
 
 const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="#/">Back to the shelf</a></section>`;
@@ -401,7 +405,7 @@ async function render({ keepScroll = false } = {}) {
   header();
   let html;
   if (kind === 'us') html = us();
-  else if (kind === 'account' && cloud.cloudReady) html = account(route()[1]);
+  else if (kind === 'pin' && cloud.cloudReady) html = pinPage(route()[1]);
   else if (!state.names) html = welcome();
   else if (kind === 'new') html = newBook();
   else if (kind === 'book') html = !book || (pid && !page) ? missing() : page ? pageView(book, page) : bookView(book);
@@ -421,7 +425,7 @@ async function render({ keepScroll = false } = {}) {
   }
 }
 
-/** A photo from this device, or from your account (then kept here for next time). */
+/** A photo from this device, or from the shared shelf (then kept here for next time). */
 async function findPhoto(id) {
   const here = ui.fresh.get(id) || (await store.getPhoto(id).catch(() => null));
   if (here || !cloud.cloudReady || !cloud.signedIn()) return here || null;
@@ -599,25 +603,11 @@ const actions = {
     drawPrints();
   },
   'sync-now': () => runSync(),
-  'mail-done'() {
-    ui.mailed = '';
-  },
-  async forgot() {
-    const email = $('#email');
-    if (!email.reportValidity()) return;
-    try {
-      await cloud.forgotPassword(email.value.trim());
-      ui.mailed = email.value.trim();
-      render();
-    } catch (e) {
-      $('#problem').textContent = cloud.plain(e);
-    }
-  },
   async 'sign-out'() {
     await runSync();
     const left = await sync.pending();
-    const text = left ? 'Some changes on this device haven’t reached your account yet. Sign out and lose them?' : 'Sign out on this device? Your books stay safe in your account.';
-    if (!(await ask(text, 'Sign out'))) return;
+    const text = left ? 'Some changes on this device haven’t been saved anywhere else yet. Remove the shelf and lose them?' : 'Remove the shelf from this device? Your books stay safe, and your PIN brings them back.';
+    if (!(await ask(text, 'Remove'))) return;
     await alone(async () => {
       await cloud.signOut();
       await emptyDevice();
@@ -657,7 +647,7 @@ const forms = {
     state.names = names;
     state.namesAt = Date.now();
     save();
-    if (first) go(cloud.cloudReady && !cloud.signedIn() ? '#/account' : live().length ? '#/' : '#/new');
+    if (first) go(cloud.cloudReady && !cloud.signedIn() ? '#/pin' : live().length ? '#/' : '#/new');
     else {
       render({ keepScroll: true });
       toast('Names saved.');
@@ -669,16 +659,7 @@ const forms = {
     if (!text) return toast('That doesn’t look like a book link. Copy the whole link and try again.');
     return join(text);
   },
-  'account-form': enterAccount,
-  async 'password-form'(data) {
-    try {
-      await cloud.setPassword(data.get('password'));
-      go('#/us');
-      toast('Password saved. Use it on your other devices from now on.');
-    } catch (e) {
-      $('#problem').textContent = cloud.plain(e);
-    }
-  },
+  'pin-form': usePin,
   async 'log-form'(data) {
     if (ui.saving) return;
     ui.saving = true;
@@ -790,7 +771,6 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
-  if (e.target.id === 'show-password') $('#password').type = e.target.checked ? 'text' : 'password';
   if (e.target.id === 'photo' && file) ui.adding = addPhotos([...e.target.files]);
   if (e.target.id === 'restore' && file) {
     try {
@@ -852,7 +832,7 @@ function drawPrints() {
 function refresh() {
   const { kind, book, page } = current();
   const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
-  if (ui.logging || typing || $('#ask').open || ['new', 'account', 'join'].includes(kind)) return;
+  if (ui.logging || typing || $('#ask').open || ['new', 'pin', 'join'].includes(kind)) return;
   if (page && ui.drawn === JSON.stringify([page, book.names])) return;
   render({ keepScroll: true });
 }
@@ -888,40 +868,33 @@ async function emptyDevice() {
   Object.assign(state, { names: null, namesAt: 0, books: [] });
 }
 
-async function enterAccount(data, form) {
-  const email = data.get('email').trim();
-  const btn = $('#account-go');
+async function usePin(data, form) {
+  const { mode } = form.dataset;
+  const btn = $('#pin-go');
+  if (!btn) return;
   btn.disabled = true;
   $('#problem').textContent = '';
   try {
-    if (form.dataset.mode === 'new' && !(await cloud.signUp(email, data.get('password')))) {
-      ui.mailed = email;
-      return render();
+    if (mode === 'change') {
+      await cloud.changePin(data.get('pin'));
+      go('#/us');
+      return toast('PIN changed. Type the new one on your other devices.');
     }
-    if (form.dataset.mode === 'in') await cloud.signIn(email, data.get('password'));
-    await settleIn();
+    await cloud.enter(data.get('pin'), mode === 'choose');
+    ui.started = true;
+    const ok = await runSync();
+    go('#/');
+    toast(ok ? 'Done. Your shelf is up to date on this device.' : 'You’re in. We’ll sync as soon as we can reach your shelf.');
   } catch (e) {
-    btn.disabled = false;
-    if ($('#problem')) $('#problem').textContent = cloud.plain(e);
-  }
-}
-
-/** Just signed in: match this device to the account, then show the shelf. */
-async function settleIn() {
-  ui.mailed = '';
-  const uid = cloud.session().user.id;
-  const meta = store.loadMeta();
-  if (meta.uid && meta.uid !== uid) {
-    if (!(await ask('This device still holds another account’s books. Remove them from this device and open this shelf instead?', 'Open this shelf'))) {
-      cloud.forget();
-      return go('#/');
+    // Someone chose a PIN first, or it was cleared: show the other form.
+    if (['already_chosen', 'not_chosen', 'signed_out'].includes(e.code)) {
+      ui.started = e.code !== 'not_chosen';
+      render();
     }
-    await emptyDevice();
+    if ($('#pin-go')) $('#pin-go').disabled = false;
+    if ($('#problem')) $('#problem').textContent = cloud.plain(e);
+    $('#pin')?.select();
   }
-  if (meta.uid !== uid) store.saveMeta({ uid, base: {}, sent: [] });
-  const ok = await runSync();
-  go('#/');
-  toast(ok ? 'You’re signed in, and everything is up to date.' : 'You’re signed in. We’ll sync as soon as we can reach your account.');
 }
 
 addEventListener('online', runSync);
@@ -930,20 +903,6 @@ document.addEventListener('visibilitychange', () => document.visibilityState ===
 setInterval(() => document.visibilityState === 'visible' && runSync(), 20000);
 
 async function start() {
-  // Coming from a "confirm your email" or "reset your password" message.
-  if (cloud.cloudReady && /^#(access_token|error|error_code)=/.test(location.hash)) {
-    const hash = location.hash;
-    history.replaceState(null, '', '#/');
-    try {
-      const type = await cloud.openEmailLink(hash);
-      await settleIn();
-      if (type === 'recovery' && cloud.signedIn()) go('#/account/password');
-    } catch (e) {
-      render();
-      toast(cloud.plain(e));
-    }
-    return;
-  }
   render();
   if (await store.upgradePhotos(state.books).catch(() => 0)) {
     save();

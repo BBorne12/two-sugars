@@ -1,7 +1,7 @@
-// Keeps this device and your account the same.
+// Keeps this device and the shared shelf the same.
 //
-// For every row we remember the version this device and the account last agreed on (the "base").
-// Anything different from the base is a change to send; if the account changed too, the two are merged.
+// For every row we remember the version this device and the shelf last agreed on (the "base").
+// Anything different from the base is a change to send; if the shelf changed too, the two are merged.
 import { cleanBook, mergeThree } from './book.js';
 
 const NAMES = 'us';
@@ -29,6 +29,7 @@ function merge(id, base, mine, theirs) {
 export function makeSync({ state, saveState, cloud, photos, meta, onChange = () => {}, onStatus = () => {} }) {
   let running = null;
   let again = false;
+  let photosChecked = false; // each time the app opens, make sure every photo really is on the shelf
 
   const localDocs = () => {
     const docs = new Map(state.books.map((b) => [b.id, b]));
@@ -49,6 +50,14 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
 
   async function pull(m) {
     const rows = await cloud.listItems();
+    // Nothing is ever deleted there, and versions only go up. A missing row or an older version
+    // means the database was emptied or put back to an earlier day: fill it again from here.
+    const there = new Map(rows.map((r) => [r.id, r.rev]));
+    for (const id of Object.keys(m.base)) {
+      if (there.get(id) >= m.base[id].rev) continue;
+      delete m.base[id];
+      photosChecked = false;
+    }
     const stale = rows.filter((r) => m.base[r.id]?.rev !== r.rev).map((r) => r.id);
     let touched = false;
     for (let i = 0; i < stale.length; i += 20) {
@@ -95,12 +104,13 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
   }
 
   async function sendPhotos(m) {
-    const sent = new Set(m.sent);
+    const sent = new Set(photosChecked ? m.sent : []);
     const waiting = photoIds().filter((id) => !sent.has(id));
     // Ask first, so a photo another device already sent isn't uploaded twice.
     for (let i = 0; i < waiting.length; i += 50) for (const id of await cloud.knownPhotos(waiting.slice(i, i + 50))) sent.add(id);
     m.sent = [...sent];
     meta.save(m);
+    photosChecked = true;
     for (const id of waiting) {
       if (sent.has(id)) continue;
       const jpeg = await photos.get(id);
@@ -124,7 +134,7 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
     throw new Error('Another device kept changing the same thing.');
   }
 
-  /** True if something on this device isn't in the account yet. */
+  /** True if something on this device isn't on the shelf yet. */
   async function pending() {
     const m = meta.load();
     for (const [id, doc] of localDocs()) if (!m.base[id] || text(id, m.base[id].data) !== text(id, doc)) return true;

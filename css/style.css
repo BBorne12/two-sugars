@@ -289,3 +289,5 @@ dialog .row { justify-content: flex-end; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+#pin { max-width: 8.5em; font-size: 28px; font-weight: 600; letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
