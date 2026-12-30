@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Two Sugars</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="A scratch-off book of coffee dates for two, made from the coffee shops around you." />
+    <meta name="theme-color" content="#fbcdd2" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta property="og:title" content="Two Sugars" />
+    <meta property="og:description" content="A scratch-off book of coffee dates for two, made from the coffee shops around you." />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="Two Sugars" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caprasimo&family=Figtree:wght@400;500;600;700&display=swap" />
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body>
+    <header id="top"></header>
+    <main id="app"><noscript>Two Sugars needs JavaScript to build your book.</noscript></main>
+    <footer>
+      <p>Coffee shops come from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Places open and close, so check hours before you go.</p>
+    </footer>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <dialog id="ask" aria-labelledby="ask-text">
+      <form method="dialog">
+        <p id="ask-text"></p>
+        <div class="row"><button value="no" class="quiet">Cancel</button><button value="yes" id="ask-yes">OK</button></div>
+      </form>
+    </dialog>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,681 @@
+import { MOODS } from './challenges.js';
+import { challengeFor, cleanLog, makeBook, pickChallenges, rankShops, slim, tally, usedIn } from './book.js';
+import { findShops, searchPlaces, townAt, whereAmI } from './places.js';
+import * as store from './store.js';
+import { COVERS, coverArt, cup, icon, logo, mug, tableScene } from './art.js';
+import { scratchPanel } from './scratch.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const app = $('#app');
+const state = store.load();
+const ui = { logging: '', photo: null, urls: [] };
+
+const REACH = [
+  { m: 1600, name: 'Walkable', far: ['a mile', '1.6 km'] },
+  { m: 8000, name: 'Short drive', far: ['5 miles', '8 km'] },
+  { m: 24000, name: 'Worth the trip', far: ['15 miles', '24 km'] },
+];
+const draft = { place: null, reach: 8000, count: 12, skipChains: true };
+
+// ---- Small helpers ----
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const save = () => {
+  try {
+    store.save(state);
+  } catch {
+    toast('This device is out of space, so that change wasn’t saved.');
+  }
+};
+const go = (hash) => {
+  if (location.hash === hash) render();
+  else location.hash = hash;
+};
+const useMiles = /-(US|GB|LR|MM)\b/i.test(navigator.language);
+const far = (r) => r.far[useMiles ? 0 : 1];
+const distance = (m) => {
+  const v = useMiles ? m / 1609.34 : m / 1000;
+  return `${v < 0.1 ? '0.1' : v < 10 ? v.toFixed(1) : Math.round(v)} ${useMiles ? 'mi' : 'km'}`;
+};
+const today = () => {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+};
+const niceDate = (s) => {
+  if (!s) return '';
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+};
+const DAYS = { Mo: 'Mon', Tu: 'Tue', We: 'Wed', Th: 'Thu', Fr: 'Fri', Sa: 'Sat', Su: 'Sun', PH: 'Holidays' };
+const niceHours = (h) =>
+  h && h.length < 130
+    ? h.split(/;\s*/).map((x) => esc(x.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH)\b/g, (d) => DAYS[d]).replace(/,(?=\S)/g, ', '))).join('<br>')
+    : '';
+const mapsUrl = (book, s) => {
+  const where = [s.name, s.street, s.city || book.label].filter(Boolean).join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`;
+};
+const doneCount = (b) => b.pages.filter((p) => p.status === 'done').length;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+let toastTimer;
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+}
+
+function ask(text, yes) {
+  const d = $('#ask');
+  $('#ask-text').textContent = text;
+  $('#ask-yes').textContent = yes;
+  d.returnValue = 'no';
+  d.showModal();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes'), { once: true }));
+}
+
+const cups = (n, who) =>
+  `<span class="cups" role="img" aria-label="${esc(who)}: ${n ? `${n} out of 5 cups` : 'no rating'}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}">${mug()}</i>`).join('')}</span>`;
+
+// ---- Views ----
+
+function header() {
+  $('#top').innerHTML = `<a class="brand" href="#/">${logo()}<span>Two Sugars</span></a>
+    ${state.names ? '<nav><a href="#/new">New book</a><a href="#/us">Us</a></nav>' : ''}`;
+}
+
+function welcome() {
+  return `<section class="hero">
+    <div class="hero-text">
+      <h1 tabindex="-1">A coffee date is hiding under every page</h1>
+      <p>Make a scratch-off book from the coffee shops around you. Pick a page, scratch it together, then go and do what it says.</p>
+      <form id="names-form" class="names">
+        <label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" required></label>
+        <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" required></label>
+        <button>Start our shelf</button>
+      </form>
+      <p class="small">Did your partner send you a book? <a href="#/us">Open their link</a></p>
+    </div>
+    <div class="hero-art">${tableScene()}</div>
+  </section>`;
+}
+
+const cover = (b) => {
+  const c = COVERS[b.cover];
+  const n = doneCount(b);
+  return `<a class="cover" href="#/book/${b.id}" style="--bg:${c.bg};--on:${c.ink};--spine:${c.spine}">
+    <span class="cover-art">${coverArt(b.cover)}</span>
+    <strong>${esc(b.label)}</strong>
+    <span class="cover-sub">${n === b.pages.length ? 'Every date done' : `${n} of ${plural(b.pages.length, 'date')} done`}</span>
+  </a>`;
+};
+
+function shelf() {
+  const [a, b] = state.names;
+  const books = [...state.books].reverse();
+  const open = books.flatMap((bk) => bk.pages.filter((p) => p.status === 'open').map((p) => ({ bk, p })));
+  const t = tally(state.books, state.names);
+  const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
+  return `<section class="wrap">
+    <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
+    ${open
+      .map(
+        ({ bk, p }) => `<a class="due" href="#/book/${bk.id}/${p.id}">
+        <span><b>You scratched it, so you’re doing it</b>${esc(challengeFor(p, bk.names).title)} at ${esc(p.shop.name)}, ${esc(bk.label)}</span><span class="go">Open page</span></a>`,
+      )
+      .join('')}
+    <div class="shelf">${books.map(cover).join('')}
+      <a class="cover blank" href="#/new"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
+    </div>
+    ${
+      t.dates
+        ? `<h2>So far</h2><dl class="tally">
+        <div><dt>Dates done</dt><dd>${t.dates}</dd></div>
+        <div><dt>Places</dt><dd>${t.towns}</dd></div>
+        ${state.names.map((n, i) => `<div><dt>${esc(n)}’s average</dt><dd>${t.averages[i] ? t.averages[i].toFixed(1) : 'None yet'}</dd></div>`).join('')}
+        ${t.best ? `<div class="wide"><dt>Favorite so far</dt><dd><a href="#/book/${t.best.book.id}/${t.best.id}">${esc(t.best.shop.name)}</a></dd></div>` : ''}
+      </dl>`
+        : ''
+    }
+    ${touch && books.length ? '<p class="tip">Add Two Sugars to your home screen so your phone holds on to your books. In your browser’s share or menu button, choose “Add to Home Screen”.</p>' : ''}
+  </section>`;
+}
+
+function newBook() {
+  const radio = (name, value, on, title, sub) =>
+    `<label class="pick"><input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}><span><b>${title}</b>${sub}</span></label>`;
+  return `<section class="wrap narrow">
+    <h1 tabindex="-1">Make a new book</h1>
+    <form id="book-form">
+      <fieldset><legend>Where will you be?</legend>
+        <div id="place">${placePicker()}</div>
+      </fieldset>
+      <fieldset><legend>How far will you go?</legend>
+        <div class="picks">${REACH.map((r) => radio('reach', r.m, draft.reach === r.m, r.name, `Within ${far(r)}`)).join('')}</div>
+      </fieldset>
+      <fieldset><legend>How many dates?</legend>
+        <div class="picks">${[[6, 'A weekend away'], [12, 'One a month'], [24, 'Two a month']].map(([n, sub]) => radio('count', n, draft.count === n, n, sub)).join('')}</div>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="skip-chains" name="skipChains" ${draft.skipChains ? 'checked' : ''}><span><b>Skip the big chains</b>Independent coffee shops only</span></label>
+      <p id="problem" class="problem" role="alert"></p>
+      <button class="big" id="make">Make our book</button>
+    </form>
+  </section>`;
+}
+
+function placePicker() {
+  if (draft.place)
+    return `<p class="chosen">${icon('pin')}<span><b>${esc(draft.place.name)}</b>${esc(draft.place.detail || '')}</span><button type="button" class="quiet" data-act="clear-place">Change</button></p>`;
+  return `<button type="button" class="soft" data-act="near-me">${icon('pin')}Use where we are now</button>
+    <label for="place-search">Or search for a city, neighborhood or hotel<input id="place-search" type="search" autocomplete="off" placeholder="Lisbon, Portugal"></label>
+    <ul id="found" class="found"></ul>
+    <p class="small">Your location goes only to OpenStreetMap search services, to look up shops.</p>`;
+}
+
+const hints = (book, page, ch) =>
+  [
+    [ch.mood, MOODS[ch.mood]],
+    ['clock', ch.mins >= 60 ? (ch.mins % 60 ? `${Math.floor(ch.mins / 60)} hr ${ch.mins % 60} min` : `${ch.mins / 60} hr`) : `${ch.mins} min`],
+    ['coin', ch.extra ? 'A little extra' : 'Just coffee'],
+    ['pin', distance(page.shop.dist)],
+  ]
+    .map(([i, t]) => `<li>${icon(i)}${esc(t)}</li>`)
+    .join('');
+
+function pageCard(book, page, i) {
+  const ch = challengeFor(page, book.names);
+  const href = `#/book/${book.id}/${page.id}`;
+  if (page.status === 'sealed')
+    return `<li><a class="leaf sealed" href="${href}"><span class="num">${i + 1}</span><ul class="hints">${hints(book, page, ch)}</ul></a></li>`;
+  if (page.status === 'open')
+    return `<li><a class="leaf open" href="${href}"><span class="tag">Scratched</span><b>${esc(ch.title)}</b><span>${esc(page.shop.name)}</span></a></li>`;
+  const stars = page.log.stars.filter(Boolean);
+  return `<li><a class="leaf done" href="${href}"><span class="thumb" data-photo="${store.photoKey(book, page)}">${thumbArt(i)}</span>
+    <b>${esc(page.shop.name)}</b><span>${stars.length ? `${(stars.reduce((x, y) => x + y, 0) / stars.length).toFixed(1)} of 5 cups` : esc(niceDate(page.log.date))}</span></a></li>`;
+}
+
+const thumbArt = (i) =>
+  `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="#b4182d"/>${cup(i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 'latte' : 'black', turn: 30 + i * 47 })}</svg>`;
+
+function bookView(book) {
+  const c = COVERS[book.cover];
+  const left = book.pages.filter((p) => p.status === 'sealed').length;
+  const n = doneCount(book);
+  const reach = REACH.find((r) => r.m === book.radius);
+  return `<section class="bookband" style="--bg:${c.bg};--on:${c.ink}">
+      <div class="wrap">
+        <div><h1 tabindex="-1">${esc(book.label)}</h1>
+          <p>${plural(book.pages.length, 'coffee date')}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${n} done, ${left} still sealed.` : 'Pick a page by its hints, or let chance decide.'}</p>
+          <div class="bar" role="img" aria-label="${n} of ${book.pages.length} done"><i style="width:${(100 * n) / book.pages.length}%"></i></div>
+          <div class="row">${left ? '<button data-act="surprise" class="onband">Pick one for us</button>' : ''}<button data-act="share" class="ghost">Share this book</button></div>
+        </div>
+        <div class="band-art">${coverArt(book.cover)}</div>
+      </div>
+    </section>
+    <section class="wrap">
+      <ol class="leaves">${book.pages.map((p, i) => pageCard(book, p, i)).join('')}</ol>
+      <p class="end"><button class="textbtn" data-act="delete-book">Delete this book</button></p>
+    </section>`;
+}
+
+function shopSide(book, page) {
+  const s = page.shop;
+  const hours = niceHours(s.hours);
+  return `<h1 tabindex="-1">${esc(s.name)}</h1>
+    <p class="addr">${[s.street, s.city || book.label].filter(Boolean).map(esc).join(', ')}<br>${distance(s.dist)} from where you made this book</p>
+    ${hours ? `<p class="hours"><b>Listed hours</b>${hours}</p>` : ''}
+    <div class="row"><a class="btn" href="${esc(mapsUrl(book, s))}" target="_blank" rel="noopener">Directions and hours</a>${s.web ? `<a class="btn quiet" href="${esc(s.web)}" target="_blank" rel="noopener">Website</a>` : ''}</div>`;
+}
+
+function sealedView(book, page, i) {
+  const ch = challengeFor(page, book.names);
+  return `<div class="side"><p class="tag">Sealed</p><h1 tabindex="-1">Date ${i + 1}</h1>
+      <ul class="hints large">${hints(book, page, ch)}${ch.bring ? `<li>${icon('bag')}Bring ${esc(ch.bring)}</li>` : ''}</ul>
+      <p>The shop and the challenge are under the foil. Once you scratch it, you’re doing it.</p>
+      <button class="textbtn" data-act="reveal">Reveal without scratching</button></div>
+    <div class="side scratch"><div class="under" inert aria-hidden="true"><h2>${esc(ch.title)}</h2><p>${esc(ch.text)}</p><p class="at">at <b>${esc(page.shop.name)}</b></p></div>
+      <canvas id="foil" aria-hidden="true"></canvas></div>`;
+}
+
+function openView(book, page) {
+  const ch = challengeFor(page, book.names);
+  const vetoes = book.names.map((n, i) => (book.vetoes[i] ? '' : `<button class="textbtn" data-act="veto" data-who="${i}">Use ${esc(n)}’s veto</button>`)).join('');
+  return `<div class="side">${shopSide(book, page)}
+      <p class="end"><button class="textbtn" data-act="swap">Closed or can’t go? Swap the shop</button></p></div>
+    <div class="side"><p class="tag">${MOODS[ch.mood]}</p><h2 class="dare">${esc(ch.title)}</h2><p class="text">${esc(ch.text)}</p>
+      ${ch.bring ? `<p class="bring">${icon('bag')}Bring ${esc(ch.bring)}</p>` : ''}
+      <button class="big" data-act="log">We did it</button>
+      <p class="end">${vetoes ? `${vetoes}<span class="small">One veto each per book, for a new challenge.</span>` : '<span class="small">Both vetoes are spent. You’re doing this one.</span>'}</p></div>`;
+}
+
+function logView(book, page) {
+  const log = page.log || cleanLog({ date: today(), again: true });
+  const person = (i) => `<fieldset class="person"><legend>${esc(book.names[i])}</legend>
+      <label for="order-${i}">What did you order?<input id="order-${i}" name="order${i}" maxlength="120" value="${esc(log.orders[i])}"></label>
+      <div class="rate" role="radiogroup" aria-label="${esc(book.names[i])}’s rating">${[1, 2, 3, 4, 5]
+        .map((n) => `<label><input type="radio" name="stars${i}" value="${n}" ${log.stars[i] === n ? 'checked' : ''}><span>${mug()}</span><em>${plural(n, 'cup')}</em></label>`)
+        .join('')}</div></fieldset>`;
+  return `<form id="log-form" class="logform">
+      <div class="side"><h1 tabindex="-1">How was it?</h1><p>${esc(challengeFor(page, book.names).title)} at ${esc(page.shop.name)}</p>
+        <label class="photo" for="photo"><span class="frame" id="frame" data-photo="${store.photoKey(book, page)}"><span class="empty">Add a photo of the two of you</span></span><input type="file" id="photo" accept="image/*"></label>
+        <label for="date">Date<input type="date" id="date" name="date" value="${esc(log.date)}" max="${today()}"></label></div>
+      <div class="side">${person(0)}${person(1)}
+        <label for="note">What do you want to remember?<textarea id="note" name="note" rows="4" maxlength="2000">${esc(log.note)}</textarea></label>
+        <label class="check"><input type="checkbox" id="again" name="again" ${log.again ? 'checked' : ''}><span><b>We’d go back</b></span></label>
+        <div class="row"><button class="big">Save this date</button><button type="button" class="quiet" data-act="cancel-log">Cancel</button></div></div>
+    </form>`;
+}
+
+function doneView(book, page, i) {
+  const ch = challengeFor(page, book.names);
+  const { log, shop } = page;
+  const more = book.pages.some((p) => p.status === 'sealed');
+  return `<div class="side"><div class="print" data-photo="${store.photoKey(book, page)}">${thumbArt(i)}</div>
+      <h1 tabindex="-1">${esc(shop.name)}</h1><p class="addr">${[niceDate(log.date), shop.city || book.label].filter(Boolean).map(esc).join(', ')}</p>
+      ${log.again ? `<p class="bring">${icon('check')}We’d go back</p>` : ''}</div>
+    <div class="side"><p class="tag">${MOODS[ch.mood]}</p><h2 class="dare">${esc(ch.title)}</h2><p class="text">${esc(ch.text)}</p>
+      <dl class="scores">${book.names.map((n, k) => `<div><dt>${esc(n)}</dt><dd>${cups(log.stars[k], n)}${log.orders[k] ? `<span>${esc(log.orders[k])}</span>` : ''}</dd></div>`).join('')}</dl>
+      ${log.note ? `<blockquote>${esc(log.note)}</blockquote>` : ''}
+      <div class="row">${more ? '<button data-act="surprise">Pick our next one</button>' : ''}<button class="quiet" data-act="log">Edit</button><a class="btn quiet" href="${esc(mapsUrl(book, shop))}" target="_blank" rel="noopener">Map</a></div></div>`;
+}
+
+function pageView(book, page) {
+  const i = book.pages.indexOf(page);
+  const c = COVERS[book.cover];
+  const inner =
+    ui.logging === store.photoKey(book, page) ? logView(book, page)
+    : page.status === 'sealed' ? sealedView(book, page, i)
+    : page.status === 'open' ? openView(book, page)
+    : doneView(book, page, i);
+  return `<section class="wrap"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a><span>Page ${i + 1} of ${book.pages.length}</span></p>
+    <div class="spread" style="--bg:${c.bg}">${inner}</div></section>`;
+}
+
+function us() {
+  const [a, b] = state.names || ['', ''];
+  return `<section class="wrap narrow"><h1 tabindex="-1">The two of you</h1>
+    ${
+      state.names
+        ? `<form id="names-form" class="panel"><h2>Names</h2><div class="pair">
+        <label for="name-a">First name<input id="name-a" name="a" maxlength="30" value="${esc(a)}" required></label>
+        <label for="name-b">Second name<input id="name-b" name="b" maxlength="30" value="${esc(b)}" required></label></div><button>Save names</button></form>`
+        : ''
+    }
+    <form id="link-form" class="panel"><h2>Open a shared book</h2>
+      <p>Paste the link your partner sent. If you already have that book, their ratings and notes are added to yours.</p>
+      <label for="link">Book link<input id="link" name="link" autocomplete="off" required></label><button>Open book</button></form>
+    <div class="panel"><h2>Keep a backup</h2>
+      <p>Your books and photos live on this device, not on a server. Save a backup file now and then, or use one to move to a new phone.</p>
+      <div class="row">${state.books.length ? '<button data-act="backup">Save a backup</button>' : ''}<label class="btn quiet" for="restore">Restore a backup<input type="file" id="restore" accept=".json,application/json"></label></div></div>
+  </section>`;
+}
+
+const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="#/">Back to the shelf</a></section>`;
+
+// ---- Routing ----
+
+const route = () => location.hash.replace(/^#\/?/, '').split('/');
+function current() {
+  const [kind, id, pid] = route();
+  const book = kind === 'book' ? state.books.find((b) => b.id === id) : null;
+  return { kind, book, page: book?.pages.find((p) => p.id === pid) || null, pid };
+}
+
+async function render({ keepScroll = false } = {}) {
+  const { kind, book, page, pid } = current();
+  if (kind === 'join') return join(route()[1]);
+  for (const u of ui.urls.splice(0)) URL.revokeObjectURL(u);
+  header();
+  let html;
+  if (kind === 'us') html = us();
+  else if (!state.names) html = welcome();
+  else if (kind === 'new') html = newBook();
+  else if (kind === 'book') html = !book || (pid && !page) ? missing() : page ? pageView(book, page) : bookView(book);
+  else html = shelf();
+  app.innerHTML = html;
+  document.title = book ? `${book.label} · Two Sugars` : 'Two Sugars';
+  if (!keepScroll) {
+    scrollTo(0, 0);
+    $('h1', app)?.focus({ preventScroll: true });
+  }
+  showPhotos();
+  const foil = $('#foil');
+  if (foil) {
+    await document.fonts?.load('30px Caprasimo').catch(() => {});
+    if (foil.isConnected) scratchPanel(foil, () => foil.isConnected && reveal(book, page));
+  }
+}
+
+async function showPhotos() {
+  for (const el of app.querySelectorAll('[data-photo]')) {
+    const blob = await store.getPhoto(el.dataset.photo).catch(() => null);
+    if (blob && el.isConnected) fillPhoto(el, blob);
+  }
+}
+function fillPhoto(el, blob) {
+  const img = new Image();
+  img.src = URL.createObjectURL(blob);
+  img.alt = 'Your photo from this date';
+  ui.urls.push(img.src);
+  el.replaceChildren(img);
+}
+
+async function join(text) {
+  try {
+    const book = await store.unpackBook(text);
+    const isNew = store.addBook(state, book);
+    save();
+    history.replaceState(null, '', `#/book/${book.id}`);
+    render();
+    toast(isNew ? `Added your ${book.label} book.` : `Your ${book.label} book is up to date.`);
+  } catch {
+    history.replaceState(null, '', '#/');
+    render();
+    toast('That book link looks incomplete. Ask for it again and copy the whole thing.');
+  }
+}
+
+// ---- Actions ----
+
+function touch(page, changes) {
+  Object.assign(page, changes, { at: Date.now() });
+  save();
+}
+
+function reveal(book, page) {
+  if (page.status !== 'sealed') return;
+  touch(page, { status: 'open' });
+  render();
+}
+
+async function share(book) {
+  const url = `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`;
+  const onPhone = matchMedia('(pointer: coarse)').matches;
+  try {
+    if (onPhone && navigator.share) await navigator.share({ title: `Our ${book.label} coffee book`, url });
+    else {
+      await navigator.clipboard.writeText(url);
+      toast('Link copied. It carries the pages, ratings and notes. Photos stay on this device.');
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Couldn’t share the link from this browser.');
+  }
+}
+
+async function swap(book, page, btn) {
+  const others = () => usedIn(state.books).shops;
+  book.spare = book.spare.filter((s) => !others().has(s.id));
+  if (!book.spare.length) {
+    btn.disabled = true;
+    btn.textContent = 'Looking for another shop…';
+    try {
+      const found = await findShops(book, book.radius);
+      book.spare = rankShops(found, { skipChains: book.skipChains, exclude: others() }).slice(0, 12).map(slim);
+    } catch {
+      toast('Couldn’t reach the shop search. Check your connection and try again.');
+      return render({ keepScroll: true });
+    }
+  }
+  if (!book.spare.length) {
+    toast('There are no unused shops left within this book’s range.');
+    return render({ keepScroll: true });
+  }
+  book.gone.push(page.shop.id);
+  touch(page, { shop: book.spare.shift() });
+  render();
+  toast(`New shop: ${page.shop.name}`);
+}
+
+const actions = {
+  'clear-place'() {
+    draft.place = null;
+    $('#place').innerHTML = placePicker();
+    $('#place-search').focus();
+  },
+  async 'near-me'(btn) {
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Finding you…';
+    $('#problem').textContent = '';
+    try {
+      const at = await whereAmI();
+      const town = await townAt(at);
+      draft.place = { ...at, label: town || 'Near us', name: 'Where we are now', detail: town };
+      if ($('#place')) $('#place').innerHTML = placePicker();
+    } catch (e) {
+      btn.disabled = false;
+      btn.innerHTML = label;
+      if ($('#problem')) $('#problem').textContent = e.message;
+    }
+  },
+  choose(btn) {
+    draft.place = JSON.parse(btn.dataset.place);
+    $('#problem').textContent = '';
+    $('#place').innerHTML = placePicker();
+  },
+  wider() {
+    draft.reach = REACH[REACH.findIndex((r) => r.m === draft.reach) + 1].m;
+    $(`[name=reach][value="${draft.reach}"]`).checked = true;
+    $('#book-form').requestSubmit();
+  },
+  surprise() {
+    const { book } = current();
+    const sealed = book.pages.filter((p) => p.status === 'sealed');
+    go(`#/book/${book.id}/${sealed[Math.floor(Math.random() * sealed.length)].id}`);
+  },
+  share: () => share(current().book),
+  async 'delete-book'() {
+    const { book } = current();
+    if (!(await ask(`Delete your ${book.label} book, with its photos and notes? This can’t be undone.`, 'Delete book'))) return;
+    for (const p of book.pages) await store.dropPhoto(store.photoKey(book, p)).catch(() => {});
+    state.books.splice(state.books.indexOf(book), 1);
+    save();
+    go('#/');
+  },
+  reveal() {
+    const { book, page } = current();
+    reveal(book, page);
+  },
+  async veto(btn) {
+    const { book, page } = current();
+    const who = Number(btn.dataset.who);
+    if (!(await ask(`Use ${book.names[who]}’s only veto in this book?`, 'Use the veto'))) return;
+    const used = usedIn(state.books).challenges;
+    book.vetoes[who] = page.id;
+    touch(page, { ch: pickChallenges(1, used)[0] });
+    render();
+    toast('Vetoed. Here’s your new challenge.');
+  },
+  swap(btn) {
+    const { book, page } = current();
+    return swap(book, page, btn);
+  },
+  log() {
+    const { book, page } = current();
+    ui.logging = store.photoKey(book, page);
+    ui.photo = null;
+    render();
+  },
+  'cancel-log'() {
+    ui.logging = '';
+    render();
+  },
+  async backup(btn) {
+    btn.disabled = true;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await store.backup(state));
+    a.download = `two-sugars-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    btn.disabled = false;
+  },
+};
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (btn) actions[btn.dataset.act]?.(btn);
+});
+
+const forms = {
+  'names-form'(data) {
+    const names = [data.get('a').trim(), data.get('b').trim()];
+    if (!names[0] || !names[1]) return toast('Add both names first.');
+    const first = !state.names;
+    if (state.names)
+      for (const b of state.books) b.names = b.names.map((n) => (state.names.includes(n) ? names[state.names.indexOf(n)] : n));
+    state.names = names;
+    save();
+    if (first) go(state.books.length ? '#/' : '#/new');
+    else {
+      render({ keepScroll: true });
+      toast('Names saved.');
+    }
+  },
+  'book-form': buildBook,
+  'link-form'(data) {
+    const text = data.get('link').trim().split('#/join/')[1];
+    if (!text) return toast('That doesn’t look like a book link. Copy the whole link and try again.');
+    return join(text);
+  },
+  async 'log-form'(data) {
+    const { book, page } = current();
+    if (ui.photo) {
+      try {
+        await store.putPhoto(store.photoKey(book, page), ui.photo);
+      } catch {
+        toast('The photo couldn’t be saved on this device, but everything else was.');
+      }
+    }
+    ui.logging = '';
+    ui.photo = null;
+    touch(page, {
+      status: 'done',
+      log: cleanLog({
+        date: data.get('date'),
+        orders: [data.get('order0').trim(), data.get('order1').trim()],
+        stars: [Number(data.get('stars0')), Number(data.get('stars1'))],
+        note: data.get('note').trim(),
+        again: data.has('again'),
+      }),
+    });
+    render();
+    if (book.pages.every((p) => p.status === 'done')) toast('That was the last page. You finished the whole book!');
+  },
+};
+
+async function buildBook(data) {
+  Object.assign(draft, { reach: Number(data.get('reach')), count: Number(data.get('count')), skipChains: data.has('skipChains') });
+  const problem = $('#problem');
+  const btn = $('#make');
+  problem.textContent = '';
+  if (!draft.place) {
+    problem.textContent = 'Choose a place first.';
+    return $('#place-search')?.focus();
+  }
+  btn.disabled = true;
+  btn.textContent = `Finding coffee around ${draft.place.label}…`;
+  const again = () => {
+    btn.disabled = false;
+    btn.textContent = 'Make our book';
+  };
+  let shops;
+  try {
+    shops = await findShops(draft.place, draft.reach);
+  } catch {
+    again();
+    problem.textContent = 'Couldn’t reach the shop search. Check your connection and try again in a minute.';
+    return;
+  }
+  const book = makeBook({ place: draft.place, radius: draft.reach, count: draft.count, skipChains: draft.skipChains, names: state.names, shops, books: state.books });
+  if (book.pages.length < 3) {
+    again();
+    const n = book.pages.length;
+    const canGrow = draft.reach < REACH.at(-1).m;
+    problem.innerHTML = `${n ? `Only ${plural(n, 'shop')}` : 'No unused shops'} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : draft.skipChains ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
+    return;
+  }
+  state.books.push(book);
+  save();
+  navigator.storage?.persist?.();
+  draft.place = null;
+  go(`#/book/${book.id}`);
+  if (book.pages.length < draft.count) toast(`We found ${plural(book.pages.length, 'shop')}, so this book has ${plural(book.pages.length, 'date')}.`);
+}
+
+document.addEventListener('submit', (e) => {
+  const run = forms[e.target.id];
+  if (!run) return;
+  e.preventDefault();
+  run(new FormData(e.target));
+});
+
+let searchTimer;
+let searchTurn = 0;
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'place-search') return;
+  clearTimeout(searchTimer);
+  const text = e.target.value.trim();
+  const turn = ++searchTurn;
+  if (text.length < 3) return $('#found').replaceChildren();
+  searchTimer = setTimeout(async () => {
+    let places = [];
+    let note = 'No places match that. Try adding the country or state.';
+    try {
+      places = await searchPlaces(text);
+    } catch {
+      note = 'Place search isn’t answering. Try again in a moment.';
+    }
+    const list = $('#found');
+    if (turn !== searchTurn || !list) return;
+    list.innerHTML = places.length
+      ? places.map((p) => `<li><button type="button" data-act="choose" data-place="${esc(JSON.stringify(p))}"><b>${esc(p.name)}</b> ${esc(p.detail)}</button></li>`).join('')
+      : `<li class="small">${note}</li>`;
+  }, 350);
+});
+
+// Enter in the place search picks the first match instead of submitting the form.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.target.id !== 'place-search') return;
+  e.preventDefault();
+  $('#found button')?.click();
+});
+
+document.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (e.target.id === 'photo' && file) {
+    try {
+      ui.photo = await store.shrink(file);
+      if ($('#frame')) fillPhoto($('#frame'), ui.photo);
+    } catch {
+      toast('That photo couldn’t be opened. Try a JPEG or PNG.');
+    }
+  }
+  if (e.target.id === 'restore' && file) {
+    try {
+      const n = await store.restore(state, file);
+      save();
+      go('#/');
+      toast(`Restored ${plural(n, 'book')}.`);
+    } catch (err) {
+      e.target.value = '';
+      toast(err instanceof SyntaxError ? 'That file isn’t a Two Sugars backup.' : err.message);
+    }
+  }
+});
+
+addEventListener('hashchange', () => {
+  ui.logging = '';
+  ui.photo = null;
+  render();
+});
+// Keep two open tabs from overwriting each other.
+addEventListener('storage', (e) => {
+  if (e.key !== 'two-sugars' || ui.logging) return;
+  Object.assign(state, store.load());
+  render({ keepScroll: true });
+});
+
+render();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
