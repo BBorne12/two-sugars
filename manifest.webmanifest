@@ -1,7 +1,7 @@
 {
   "name": "Two Sugars",
   "short_name": "Two Sugars",
-  "description": "A scratch-off book of coffee dates for two.",
+  "description": "A book for two of the coffee shops around you.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

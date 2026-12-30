@@ -2,7 +2,7 @@
 //
 // For every row we remember the version this device and the shelf last agreed on (the "base").
 // Anything different from the base is a change to send; if the shelf changed too, the two are merged.
-import { cleanBook, mergeThree } from './book.js';
+import { cleanBook, mergeBooks, photosIn } from './book.js';
 
 const NAMES = 'us';
 
@@ -15,7 +15,7 @@ const clean = (id, data) => (id === NAMES ? cleanNames(data) : cleanBook(data));
 const text = (id, data) => JSON.stringify(clean(id, data));
 
 function merge(id, base, mine, theirs) {
-  if (id !== NAMES) return mergeThree(base, mine, theirs);
+  if (id !== NAMES) return mergeBooks(base && cleanBook(base), mine, theirs);
   if (!base) return theirs; // a device that just signed in takes the names you already chose
   return mine.at > theirs.at ? mine : theirs;
 }
@@ -36,7 +36,6 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
     if (state.names) docs.set(NAMES, { names: state.names, at: state.namesAt || 0 });
     return docs;
   };
-  const photoIds = () => [...new Set(state.books.flatMap((b) => b.pages.flatMap((p) => p.log?.photos || [])))];
   const putLocal = (id, data) => {
     if (id === NAMES) {
       state.names = data.names;
@@ -105,7 +104,7 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
 
   async function sendPhotos(m) {
     const sent = new Set(photosChecked ? m.sent : []);
-    const waiting = photoIds().filter((id) => !sent.has(id));
+    const waiting = photosIn(state.books).filter((id) => !sent.has(id));
     // Ask first, so a photo another device already sent isn't uploaded twice.
     for (let i = 0; i < waiting.length; i += 50) for (const id of await cloud.knownPhotos(waiting.slice(i, i + 50))) sent.add(id);
     m.sent = [...sent];
@@ -138,7 +137,7 @@ export function makeSync({ state, saveState, cloud, photos, meta, onChange = () 
   async function pending() {
     const m = meta.load();
     for (const [id, doc] of localDocs()) if (!m.base[id] || text(id, m.base[id].data) !== text(id, doc)) return true;
-    for (const id of photoIds())
+    for (const id of photosIn(state.books))
       if (!m.sent.includes(id) && (await photos.get(id))) return true;
     return false;
   }

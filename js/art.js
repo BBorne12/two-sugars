@@ -51,13 +51,14 @@ const spoon = (x, y, k, turn) => `<g transform="translate(${x} ${y}) rotate(${tu
   <rect x="-5" y="28" width="10" height="150" rx="5" fill="#dfe3ea"/><ellipse rx="24" ry="34" fill="#eef0f5"/>
   <ellipse cx="2" cy="2" rx="17" ry="26" fill="#c3c9d4"/><path d="M-9 -12Q-4 -22 6 -22" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/></g>`;
 
-/** The café table on the welcome screen, with a half-scratched page in the middle. */
+/** The café table on the welcome screen, with a book open to a map of coffee shops. */
 export function tableScene() {
   const line = (x, y, w) => `<rect x="${x}" y="${y}" width="${w}" height="9" rx="4.5" fill="#e6c3c5"/>`;
-  return `<svg viewBox="0 0 900 900" preserveAspectRatio="xMinYMid slice" role="img" aria-label="A café table from above: two coffees, two sugar cubes and a book with a half-scratched page">
-    <defs><linearGradient id="art-foil" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7ab6b"/><stop offset="1" stop-color="#e57f3b"/></linearGradient>
-    <linearGradient id="art-fold"><stop offset="0" stop-color="#e9c9cb" stop-opacity="0"/><stop offset="1" stop-color="#e3bcbf"/></linearGradient>
-    <clipPath id="art-clip"><rect x="34" y="-128" width="206" height="236" rx="14"/></clipPath></defs>
+  const row = (y, w, beans) => `${line(-196, y, w)}${[0, 1, 2, 3, 4].map((k) => `<g transform="translate(${-196 + k * 25} ${y + 16}) scale(.72)">${beanShape(k < beans ? '#7a3b1e' : '#f3dcdd', k < beans ? '#fff3e2' : '#fff')}</g>`).join('')}`;
+  const spot = (x, y, fill = '#b4182d') => `<g transform="translate(${x} ${y})"><ellipse cx="4" cy="3" rx="11" ry="4" fill="#2a0f12" opacity=".2"/><path d="M0 2C-20 -20 -17 -44 0 -44S20 -20 0 2Z" fill="${fill}"/><circle cy="-27" r="7" fill="#fff"/></g>`;
+  return `<svg viewBox="0 0 900 900" preserveAspectRatio="xMinYMid slice" role="img" aria-label="A café table from above: two coffees, two sugar cubes and a book open to a map of coffee shops">
+    <defs><linearGradient id="art-fold"><stop offset="0" stop-color="#e9c9cb" stop-opacity="0"/><stop offset="1" stop-color="#e3bcbf"/></linearGradient>
+    <clipPath id="art-clip"><rect x="26" y="-142" width="220" height="266" rx="14"/></clipPath></defs>
     <rect width="900" height="900" fill="#fbcdd2"/>
     <circle cx="507" cy="500" r="462" fill="#2a0f12" opacity=".16"/>
     <circle cx="480" cy="462" r="462" fill="#b4182d"/>
@@ -68,13 +69,11 @@ export function tableScene() {
       <path d="M0 -168Q-130 -184 -268 -168V160Q-130 146 0 162Z" fill="#fff"/>
       <path d="M0 -168Q130 -184 268 -168V160Q130 146 0 162Z" fill="#fff"/>
       <path d="M0 -168Q-30 -172 -60 -173.500V150.500Q-30 152 0 162Z" fill="url(#art-fold)"/>
-      <circle cx="-198" cy="-108" r="30" fill="#b4182d"/><path d="${HEART}" transform="translate(-198 -106) scale(36)" fill="#fff"/>
-      ${line(-228, -52, 150)}${line(-228, -28, 128)}${line(-228, 22, 150)}${line(-228, 46, 96)}${line(-228, 96, 138)}
-      <rect x="34" y="-128" width="206" height="236" rx="14" fill="#fff0f0"/>
-      <path d="${HEART}" transform="translate(137 -52) scale(72)" fill="#b4182d"/>
-      ${line(66, 0, 142)}${line(66, 26, 118)}${line(66, 52, 130)}
-      <g clip-path="url(#art-clip)"><path d="M34 -128H240V-96L70 -88L214 -62L82 -40L222 -14L64 14L234 34V108H34Z" fill="url(#art-foil)" fill-rule="evenodd"/>
-      <path d="M60 -106L214 -84M74 -62L206 -40M66 -14L210 14" stroke="#fff0f0" stroke-width="19" stroke-linecap="round"/></g>
+      ${[[-124, 5], [-38, 4], [48, 3]].map(([y, n], k) => `<circle cx="-228" cy="${y + 16}" r="15" fill="${k ? '#b4182d' : '#1c5a43'}"/>${row(y, [138, 112, 146][k], n)}`).join('')}
+      <g clip-path="url(#art-clip)"><rect x="26" y="-142" width="220" height="266" fill="#f6ead9"/>
+        <path d="M150 -142H246V-60L176 -44Z" fill="#cfe3c4"/><path d="M26 60Q90 40 130 84T246 96V124H26Z" fill="#bfd9ee"/>
+        <path d="M26 -84L246 -34M70 -142L104 124M176 -142L196 124M26 16L246 34" stroke="#fff" stroke-width="13" fill="none"/></g>
+      ${spot(84, -76)}${spot(188, -52, '#1c5a43')}${spot(136, 14)}${spot(214, 52)}
     </g>
     ${cup(690, 186, 158, { kind: 'latte', turn: 24 })}
     ${cup(212, 742, 158, { kind: 'black', turn: 196 })}
@@ -103,14 +102,16 @@ const ICONS = {
   pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
   make: '<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M13.5 6.5l4 4"/>',
   treat: '<path d="M4 11h16l-2 9H6zM5 11a7 7 0 0 1 14 0"/><path d="M9.500 14.500v2M14.500 14.500v2"/>',
-  clock: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>',
-  coin: '<circle cx="12" cy="12" r="8.500"/><path d="M14.500 9.500c-.6-1-1.500-1.300-2.500-1.300-1.400 0-2.500.7-2.500 1.900 0 2.600 5 1.200 5 3.800 0 1.200-1.100 1.900-2.500 1.900-1 0-1.900-.3-2.500-1.300M12 6.500v11"/>',
   bag: '<path d="M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0"/>',
-  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  route: '<path d="M4 11.500L20 4l-7.500 16-2-6.500z"/>',
+  search: '<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/>',
   check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
 };
 export const icon = (name) =>
   `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
-export const mug = () =>
-  '<svg viewBox="0 0 32 28" aria-hidden="true"><path d="M4 6h18v11a7 7 0 0 1-7 7h-4a7 7 0 0 1-7-7z"/><path d="M22 9h3a4 4 0 0 1 0 8h-3" fill="none"/></svg>';
+const beanShape = (fill, seam) => `<g transform="rotate(28 16 16)"><ellipse cx="16" cy="16" rx="10" ry="14" fill="${fill}"/><path d="M17 2.500C10.500 11 21.500 21 15 29.500" fill="none" stroke="${seam}" stroke-width="2.400" stroke-linecap="round"/></g>`;
+
+/** One coffee bean, colored in by the stylesheet. */
+export const bean = () =>
+  '<svg class="bean" viewBox="0 0 32 32" aria-hidden="true"><g transform="rotate(28 16 16)"><ellipse cx="16" cy="16" rx="10" ry="14"/><path d="M17 2.500C10.500 11 21.500 21 15 29.500"/></g></svg>';

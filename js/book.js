@@ -1,207 +1,128 @@
 // Building, checking and merging books. Pure functions only, so they are easy to test.
-import { CHALLENGES, byId } from './challenges.js';
+//
+// A book is a place and the coffee shops around it. Each shop carries what the two of you
+// recorded there: beans (a 1 to 5 rating from each of you) and any number of visits.
+import { metersBetween, samePlace } from './places.js';
 
 export const COVER_IDS = ['cherry', 'leaf', 'enamel', 'apricot', 'plum'];
-const RESERVES = 12;
 export const MAX_PHOTOS = 8;
+export const BOOK_SIZE = 100;
+const MOST_SHOPS = 400;
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('');
 
-export function shuffle(list, rng = Math.random) {
-  const a = [...list];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
+/** The closest shops not already in the book. Chains come along but stay hidden if you skip them. */
+export function pickShops(found, { skipChains = true, known = [], limit = BOOK_SIZE } = {}) {
+  const fresh = [...found].sort((a, b) => a.dist - b.dist).filter((s) => !known.some((k) => samePlace(k, s)));
+  if (!skipChains) return fresh.slice(0, limit);
+  const own = fresh.filter((s) => !s.chain).slice(0, limit);
+  const edge = own.length === limit ? own.at(-1).dist : Infinity;
+  return [...own, ...fresh.filter((s) => s.chain && s.dist <= edge).slice(0, limit / 2)];
 }
 
-const plainName = (s) => s.toLowerCase().normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '');
-
-/** Usable shops in a random order that favors real coffee places with good details. */
-export function rankShops(shops, { skipChains = true, exclude = new Set(), rng = Math.random } = {}) {
-  const seen = new Set();
-  return shops
-    .filter((s) => !s.skip && !exclude.has(s.id) && !(skipChains && s.chain))
-    .map((s) => {
-      const weight = 1 + (s.coffee ? 30 : 0) + (s.hours ? 1.5 : 0) + (s.web ? 1.5 : 0);
-      return { s, key: rng() ** (1 / weight) };
-    })
-    .sort((x, y) => y.key - x.key)
-    .map((x) => x.s)
-    .filter((s) => {
-      const k = plainName(s.name) || s.id;
-      return !seen.has(k) && seen.add(k);
-    });
-}
-
-/** Challenges you haven't had yet come first, with the moods spread evenly. */
-export function pickChallenges(n, used = new Set(), rng = Math.random) {
-  const spread = (list) => {
-    const piles = {};
-    for (const ch of shuffle(list, rng)) (piles[ch.mood] ||= []).push(ch.id);
-    const order = shuffle(Object.values(piles), rng);
-    const out = [];
-    while (order.some((p) => p.length)) for (const p of order) if (p.length) out.push(p.pop());
-    return out;
-  };
-  const fresh = spread(CHALLENGES.filter((x) => !used.has(x.id)));
-  const again = spread(CHALLENGES.filter((x) => used.has(x.id)));
-  return shuffle([...fresh, ...again].slice(0, n), rng);
-}
-
-export const slim = ({ id, name, lat, lon, street, city, hours, web, dist }) => ({
-  id, name, lat: +lat.toFixed(5), lon: +lon.toFixed(5), street, city, hours, web, dist,
-});
-
-export function usedIn(books) {
-  const shops = new Set();
-  const challenges = new Set();
-  for (const b of books) {
-    for (const p of b.pages) {
-      shops.add(p.shop.id);
-      challenges.add(p.ch);
-    }
-    for (const id of b.gone) shops.add(id);
-  }
-  return { shops, challenges };
-}
-
-export function makeBook({ place, radius, count, skipChains, names, shops, books = [], rng = Math.random, now = Date.now() }) {
-  const used = usedIn(books);
-  const ranked = rankShops(shops, { skipChains, exclude: used.shops, rng }).map(slim);
-  const chosen = ranked.slice(0, count);
-  const challenges = pickChallenges(chosen.length, used.challenges, rng);
-  return {
+export function makeBook({ label, place, radius, skipChains, names, found, whole = true, books = [], now = Date.now() }) {
+  return cleanBook({
     id: newId(),
-    label: place.label,
+    label,
     lat: place.lat,
     lon: place.lon,
     radius,
     skipChains,
-    names: [...names],
+    names,
     cover: COVER_IDS[books.length % COVER_IDS.length],
     made: now,
-    deleted: 0,
-    vetoes: ['', ''],
-    gone: [],
-    spare: ranked.slice(count, count + RESERVES),
-    pages: chosen.map((shop, i) => ({
-      id: String(i + 1),
-      shop,
-      ch: challenges[i],
-      flip: rng() < 0.5,
-      status: 'sealed',
-      at: now,
-      log: null,
-    })),
-  };
+    whole,
+    shops: pickShops(found, { skipChains }),
+  });
 }
 
-/** The challenge text with your names in it. */
-export function challengeFor(page, names) {
-  const ch = byId[page.ch] || CHALLENGES[0];
-  const [a, b] = page.flip ? [names[1], names[0]] : names;
-  return { ...ch, text: ch.text.replaceAll('{a}', a).replaceAll('{b}', b) };
+/** Add shops from a new search. Returns how many of them you can see. */
+export function addShops(book, found, whole = true) {
+  const limit = book.whole ? BOOK_SIZE / 2 : BOOK_SIZE; // a book that's missing some gets filled in one go
+  const more = pickShops(found, { skipChains: book.skipChains, known: book.shops, limit }).slice(0, MOST_SHOPS - book.shops.length);
+  book.shops = cleanBook({ ...book, shops: [...book.shops, ...more] }).shops;
+  book.whole = whole;
+  return more.filter((s) => !(book.skipChains && s.chain)).length;
 }
 
-// ---- Checking data that came from a link or a backup file ----
+export const isWalk = (book) => book.radius <= 2000;
+export const tried = (record) => Boolean(record && (record.visits.length || record.beans.some(Boolean)));
+
+// ---- Checking data that came from the shelf, a link or a backup file ----
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
 const num = (v, lo, hi, or = 0) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : or);
 const link = (v) => (/^https?:\/\//i.test(str(v, 500)) ? str(v, 500) : '');
 const idOf = (v) => str(v, 40).replace(/[^\w-]/g, '');
+const list = (v) => (Array.isArray(v) ? v : []);
+const pair = (v, clean) => [clean(v?.[0]), clean(v?.[1])];
+const bean = (v) => Math.round(num(v, 0, 5));
+const place = (v, max) => +num(v, -max, max).toFixed(6);
+
+export const cleanVisit = (v) => ({
+  id: idOf(v?.id) || 'visit',
+  date: /^\d{4}-\d\d-\d\d$/.test(v?.date) ? v.date : '',
+  orders: pair(v?.orders, (o) => str(o, 120)),
+  note: str(v?.note, 2000),
+  photos: list(v?.photos).map(idOf).filter(Boolean).slice(0, MAX_PHOTOS),
+  at: num(v?.at, 0, 1e14),
+});
 
 const cleanShop = (s) => ({
-  id: idOf(s?.id),
+  id: idOf(s?.id) || 'shop',
   name: str(s?.name, 120) || 'Coffee shop',
-  lat: num(s?.lat, -90, 90),
-  lon: num(s?.lon, -180, 180),
+  lat: place(s?.lat, 90),
+  lon: place(s?.lon, 180),
   street: str(s?.street, 120),
   city: str(s?.city, 80),
   hours: str(s?.hours, 200),
   web: link(s?.web),
-  dist: num(s?.dist, 0, 1e6),
+  chain: s?.chain === true,
+  out: s?.out === true, // taken out of this book
+  beans: pair(s?.beans, bean),
+  at: num(s?.at, 0, 1e14),
+  visits: onePer(list(s?.visits).slice(0, 200).map(cleanVisit)).sort((a, b) => order(a.date, b.date) || order(a.id, b.id)),
 });
 
-export const cleanLog = (l) =>
-  l && typeof l === 'object'
-    ? {
-        date: /^\d{4}-\d\d-\d\d$/.test(l.date) ? l.date : '',
-        orders: [str(l.orders?.[0], 120), str(l.orders?.[1], 120)],
-        stars: [Math.round(num(l.stars?.[0], 0, 5)), Math.round(num(l.stars?.[1], 0, 5))],
-        note: str(l.note, 2000),
-        again: l.again === true,
-        photos: (Array.isArray(l.photos) ? l.photos : []).map(idOf).filter(Boolean).slice(0, MAX_PHOTOS),
-      }
-    : null;
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const onePer = (items) => [...new Map(items.map((x) => [x.id, x])).values()];
+
+/** Books made while this was a scratch-off game had sealed pages. Keep their shops and anything written there. */
+function fromPages(raw) {
+  const pages = raw.pages.map((p) => {
+    const log = p?.status === 'done' ? p.log || {} : null;
+    return { ...p?.shop, beans: log?.stars, at: p?.at, visits: log ? [{ ...log, id: `page-${p.id}`, at: p.at }] : [] };
+  });
+  return { ...raw, whole: false, shops: [...list(raw.spare), ...pages] };
+}
 
 export function cleanBook(raw) {
-  if (!raw || !Array.isArray(raw.pages) || !raw.pages.length || !idOf(raw.id)) throw new Error('That isn’t a Two Sugars book.');
+  if (Array.isArray(raw?.pages) && !raw.shops) raw = fromPages(raw);
+  if (!raw || !Array.isArray(raw.shops) || !raw.shops.length || !idOf(raw.id)) throw new Error('That isn’t a Two Sugars book.');
+  const middle = { lat: place(raw.lat, 90), lon: place(raw.lon, 180) };
+  const shops = onePer(raw.shops.slice(0, MOST_SHOPS).map(cleanShop));
+  const away = new Map(shops.map((s) => [s.id, metersBetween(middle, s)]));
   return {
     id: idOf(raw.id),
     label: str(raw.label, 80) || 'Somewhere',
-    lat: num(raw.lat, -90, 90),
-    lon: num(raw.lon, -180, 180),
+    ...middle,
     radius: num(raw.radius, 100, 100000, 8000),
     skipChains: raw.skipChains !== false,
     names: [str(raw.names?.[0], 40) || 'You', str(raw.names?.[1], 40) || 'Your partner'],
     cover: COVER_IDS.includes(raw.cover) ? raw.cover : COVER_IDS[0],
     made: num(raw.made, 0, 1e14),
     deleted: num(raw.deleted, 0, 1e14),
-    vetoes: [idOf(raw.vetoes?.[0]), idOf(raw.vetoes?.[1])],
-    gone: (Array.isArray(raw.gone) ? raw.gone : []).slice(0, 200).map(idOf),
-    spare: (Array.isArray(raw.spare) ? raw.spare : []).slice(0, 40).map(cleanShop),
-    pages: raw.pages.slice(0, 60).map((p, i) => ({
-      id: idOf(p?.id) || String(i + 1),
-      shop: cleanShop(p?.shop),
-      ch: byId[p?.ch] ? p.ch : CHALLENGES[i % CHALLENGES.length].id,
-      flip: p?.flip === true,
-      status: ['sealed', 'open', 'done'].includes(p?.status) ? p.status : 'sealed',
-      at: num(p?.at, 0, 1e14),
-      log: cleanLog(p?.log) || (p?.status === 'done' ? cleanLog({}) : null),
-    })),
+    whole: raw.whole === true, // false if the search that made it may have missed some shops
+    shops: shops.sort((a, b) => away.get(a.id) - away.get(b.id) || order(a.id, b.id)),
   };
 }
 
-// ---- Merging two copies of the same book, when we don't know what they started from (links, backups) ----
+export const photosIn = (books) => [...new Set(books.flatMap((b) => b.shops.flatMap((s) => s.visits.flatMap((v) => v.photos))))];
 
-const RANK = { sealed: 0, open: 1, done: 2 };
-
-function mergeLog(newer, older) {
-  if (!newer || !older) return newer || older;
-  const pair = (k) => [0, 1].map((i) => newer[k][i] || older[k][i]);
-  return {
-    date: newer.date || older.date,
-    orders: pair('orders'),
-    stars: pair('stars'),
-    note: newer.note || older.note,
-    again: newer.again,
-    photos: [...new Set([...older.photos, ...newer.photos])].slice(0, MAX_PHOTOS),
-  };
-}
-
-/** Combine both phones' copies. Nothing either of you wrote is dropped for a blank. */
-export function mergeBook(mine, theirs) {
-  const other = Object.fromEntries(theirs.pages.map((p) => [p.id, p]));
-  return {
-    ...mine,
-    vetoes: [0, 1].map((i) => mine.vetoes[i] || theirs.vetoes[i]),
-    gone: [...new Set([...mine.gone, ...theirs.gone])],
-    pages: mine.pages.map((p) => {
-      const q = other[p.id];
-      if (!q) return p;
-      const lead = RANK[p.status] !== RANK[q.status] ? (RANK[p.status] > RANK[q.status] ? p : q) : p.at >= q.at ? p : q;
-      const [newer, older] = p.at >= q.at ? [p, q] : [q, p];
-      return { ...lead, at: Math.max(p.at, q.at), log: mergeLog(newer.log, older.log) };
-    }),
-  };
-}
-
-// ---- Merging changes made on two devices since they last agreed ----
+// ---- Merging two copies of the same book ----
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-/** Take whichever side changed. If both did, `both` decides. */
+/** Take whichever side changed since `base`. If both did, `both` decides. */
 const changed = (base, mine, theirs, both) => (same(mine, theirs) || same(theirs, base) ? mine : same(mine, base) ? theirs : both);
 
 function mergeNote(base, mine, theirs, mineNewer) {
@@ -209,77 +130,125 @@ function mergeNote(base, mine, theirs, mineNewer) {
   return changed(base, mine, theirs, both).slice(0, 2000);
 }
 
-/** Changes from both devices to one date's log. Blanking something out counts as a change. */
-export function mergeLogs(base, mine, theirs, mineNewer = true) {
-  if (!mine || !theirs) return mine || theirs;
-  const b = base || cleanLog({});
-  const newer = (k, i) => changed(b[k][i], mine[k][i], theirs[k][i], mineNewer ? mine[k][i] : theirs[k][i]);
+/** Two versions of one visit. Blanking something out counts as a change. */
+export function mergeVisit(base, mine, theirs) {
+  const b = base || cleanVisit({});
+  const newer = mine.at >= theirs.at ? mine : theirs;
   const photos = [...new Set([...theirs.photos, ...mine.photos])];
   return {
-    date: changed(b.date, mine.date, theirs.date, mineNewer ? mine.date : theirs.date),
-    orders: [newer('orders', 0), newer('orders', 1)],
-    stars: [newer('stars', 0), newer('stars', 1)],
-    note: mergeNote(b.note, mine.note, theirs.note, mineNewer),
-    again: changed(b.again, mine.again, theirs.again, mineNewer ? mine.again : theirs.again),
+    id: mine.id,
+    date: changed(b.date, mine.date, theirs.date, newer.date),
+    orders: [0, 1].map((i) => changed(b.orders[i], mine.orders[i], theirs.orders[i], newer.orders[i])),
+    note: mergeNote(b.note, mine.note, theirs.note, newer === mine),
     // Both people's new photos stay. One that either of you took off is gone.
     photos: photos.filter((id) => !b.photos.includes(id) || (mine.photos.includes(id) && theirs.photos.includes(id))).slice(0, MAX_PHOTOS),
+    at: newer.at,
   };
 }
 
-function mergePage(base, mine, theirs) {
-  const mineNewer = mine.at >= theirs.at;
-  const higher = RANK[mine.status] >= RANK[theirs.status] ? mine.status : theirs.status;
-  const status = changed(base.status, mine.status, theirs.status, higher);
-  // If only one device finished the date, that is the shop and challenge you actually did.
-  const didIt = mine.status !== theirs.status && status === 'done' ? (mine.status === 'done' ? mine : theirs) : null;
-  const pick = (k) => (didIt ? didIt[k] : changed(base[k], mine[k], theirs[k], mineNewer ? mine[k] : theirs[k]));
+function mergeVisits(base, mine, theirs) {
+  const find = (visits, id) => visits.find((v) => v.id === id);
+  return onePer([...theirs, ...mine]).flatMap(({ id }) => {
+    const [b, m, t] = [base, mine, theirs].map((visits) => find(visits, id));
+    if (m && t) return [mergeVisit(b, m, t)];
+    // On one side only: new there, or deleted on the other. Something edited since wins over the delete.
+    return b && same(b, m || t) ? [] : [m || t];
+  });
+}
+
+const facts = ({ name, lat, lon, street, city, hours, web, chain }) => ({ name, lat, lon, street, city, hours, web, chain });
+
+function mergeShop(base, mine, theirs) {
+  const b = base || { ...cleanShop({}), ...facts(mine) };
+  const newer = mine.at >= theirs.at ? mine : theirs;
   return {
     id: mine.id,
-    shop: pick('shop'),
-    ch: pick('ch'),
-    flip: pick('flip'),
-    status,
-    at: Math.max(mine.at, theirs.at),
-    log: mergeLogs(base.log, mine.log, theirs.log, mineNewer),
+    ...changed(facts(b), facts(mine), facts(theirs), facts(theirs)),
+    out: changed(b.out, mine.out, theirs.out, newer.out),
+    beans: [0, 1].map((i) => changed(b.beans[i], mine.beans[i], theirs.beans[i], newer.beans[i])),
+    at: newer.at,
+    visits: mergeVisits(b.visits, mine.visits, theirs.visits),
   };
 }
 
-/** `base` is the version both devices last agreed on. */
-export function mergeThree(base, mine, theirs) {
-  if (!base) return cleanBook({ ...mergeBook(mine, theirs), names: theirs.names, deleted: theirs.deleted });
-  const find = (book, id) => book.pages.find((p) => p.id === id);
-  const pages = mine.pages.map((p) => {
-    const t = find(theirs, p.id);
-    return t ? mergePage(find(base, p.id) || t, p, t) : p;
-  });
-  const gone = [...new Set([...theirs.gone, ...mine.gone])];
-  const used = new Set([...gone, ...pages.map((p) => p.shop.id)]);
+/**
+ * `base` is the version both copies last agreed on. Without one (a link or a backup), nothing
+ * either of you wrote is dropped for a blank, and the book's own details come from `theirs`.
+ */
+export function mergeBooks(base, mine, theirs) {
+  const b = base || { ...mine, shops: [] };
+  const [before, there] = [b, theirs].map((book) => new Map(book.shops.map((s) => [s.id, s])));
+  const here = new Set(mine.shops.map((s) => s.id));
+  const pick = (k, both = theirs[k]) => changed(b[k], mine[k], theirs[k], both);
   return cleanBook({
     ...theirs,
-    names: changed(base.names, mine.names, theirs.names, theirs.names),
-    deleted: changed(base.deleted, mine.deleted, theirs.deleted, theirs.deleted),
-    vetoes: [0, 1].map((i) => changed(base.vetoes[i], mine.vetoes[i], theirs.vetoes[i], theirs.vetoes[i])),
-    gone,
-    spare: changed(base.spare, mine.spare, theirs.spare, theirs.spare).filter((s) => !used.has(s.id)),
-    pages,
+    label: pick('label'),
+    names: pick('names'),
+    skipChains: pick('skipChains'),
+    deleted: pick('deleted'),
+    whole: pick('whole', true),
+    // Shops are only ever added (or marked as taken out), so keep every one from both sides.
+    shops: [
+      ...mine.shops.map((s) => (there.has(s.id) ? mergeShop(before.get(s.id), s, there.get(s.id)) : s)),
+      ...theirs.shops.filter((s) => !here.has(s.id)),
+    ],
   });
 }
 
-// ---- Numbers for the shelf ----
+// ---- What you've recorded ----
 
-export function tally(books, names) {
-  const done = books.flatMap((b) => b.pages.filter((p) => p.status === 'done').map((p) => ({ ...p, book: b })));
-  // A shared book may list the two of you in the other order, so match by name.
-  const avg = (name) => {
-    const v = done.map((p) => p.log?.stars[p.book.names.indexOf(name)]).filter(Boolean);
-    return v.length ? v.reduce((x, y) => x + y, 0) / v.length : 0;
-  };
-  const score = (p) => (p.log ? p.log.stars[0] + p.log.stars[1] : 0);
-  const best = [...done].sort((x, y) => score(y) - score(x))[0];
+/** Which of the book's two people is which of `names`, or null if it's someone else's book. */
+export function seats(book, names) {
+  const [a, b] = book.names;
+  return a === names[0] && b === names[1] ? [0, 1] : a === names[1] && b === names[0] ? [1, 0] : null;
+}
+
+/**
+ * What the two of you recorded at each shop, by shop id. Books can overlap, so the same shop may be
+ * in several: its beans and visits are gathered from all of them. Books a friend shared don't count.
+ */
+export function gather(books, names) {
+  const out = new Map();
+  for (const book of books) {
+    const who = seats(book, names);
+    if (!who) continue;
+    for (const shop of book.shops) {
+      if (!shop.visits.length && !shop.beans.some(Boolean)) continue;
+      if (!out.has(shop.id)) out.set(shop.id, { shop, book, beans: [0, 0], since: [0, 0], visits: [] });
+      const r = out.get(shop.id);
+      who.forEach((k, i) => {
+        if (shop.beans[k] && shop.at >= r.since[i]) [r.beans[i], r.since[i]] = [shop.beans[k], shop.at];
+      });
+      r.visits.push(...shop.visits.map((v) => ({ ...v, orders: who.map((k) => v.orders[k]), book: book.id })));
+    }
+  }
+  for (const r of out.values()) r.visits.sort((a, b) => order(b.date, a.date) || b.at - a.at);
+  return out;
+}
+
+const mean = (list) => (list.length ? list.reduce((x, y) => x + y, 0) / list.length : 0);
+/** One number for the two of you, or 0 if neither has rated it. */
+export const average = (record) => mean((record?.beans || []).filter(Boolean));
+
+export function tally(records) {
+  const all = [...records.values()];
   return {
-    dates: done.length,
-    towns: new Set(done.map((p) => p.book.label)).size,
-    averages: names.map(avg),
-    best: best && score(best) ? best : null,
+    shops: all.length,
+    visits: all.reduce((n, r) => n + r.visits.length, 0),
+    averages: [0, 1].map((i) => mean(all.map((r) => r.beans[i]).filter(Boolean))),
+    best: all.filter(average).sort((a, b) => average(b) - average(a) || b.beans.filter(Boolean).length - a.beans.filter(Boolean).length)[0] || null,
   };
+}
+
+// ---- Sharing ----
+
+/**
+ * A smaller copy for a link: shops you've recorded, then the closest, up to 40. The exact middle of
+ * the book may be your home, so the copy uses the middle of its shops instead.
+ */
+export function forLink(book) {
+  const shops = [...book.shops].filter((s) => !s.out && !(s.chain && book.skipChains)).sort((a, b) => tried(b) - tried(a)).slice(0, 40);
+  if (!shops.length) shops.push(book.shops[0]);
+  const middle = (k) => +mean(shops.map((s) => s[k])).toFixed(3);
+  return cleanBook({ ...book, whole: false, lat: middle('lat'), lon: middle('lon'), shops });
 }

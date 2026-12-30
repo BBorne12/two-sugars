@@ -1,25 +1,34 @@
-import { MOODS } from './challenges.js';
-import { MAX_PHOTOS, challengeFor, cleanLog, makeBook, mergeLogs, newId, pickChallenges, rankShops, slim, tally, usedIn } from './book.js';
-import { findShops, searchPlaces, townAt, whereAmI } from './places.js';
+import { MOODS, ideaFor } from './ideas.js';
+import { BOOK_SIZE, MAX_PHOTOS, addShops, average, cleanVisit, gather, isWalk, makeBook, mergeVisit, newId, seats, tally, tried } from './book.js';
+import { findShops, metersBetween, samePlace, searchPlaces, townAt, whereAmI } from './places.js';
 import * as store from './store.js';
 import * as cloud from './cloud.js';
 import { makeSync } from './sync.js';
-import { COVERS, coverArt, cup, icon, logo, mug, tableScene } from './art.js';
-import { scratchPanel } from './scratch.js';
+import { areaMap, shopsMap } from './map.js';
+import { COVERS, bean, coverArt, cup, icon, logo, tableScene } from './art.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const state = store.load();
-const ui = { logging: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, urls: [], drawn: '', status: '', started: null };
+const ui = {
+  editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
+  sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
+  map: null, urls: [], drawn: '', status: '', started: null,
+};
 const live = () => state.books.filter((b) => !b.deleted);
-const pageKey = (book, page) => `${book.id}/${page.id}`;
+const visitKey = (book, shop, id) => `${book.id}/${shop.id}/${id}`;
 
 const REACH = [
-  { m: 1600, name: 'Walkable', far: ['a mile', '1.6 km'] },
-  { m: 8000, name: 'Short drive', far: ['5 miles', '8 km'] },
-  { m: 24000, name: 'Worth the trip', far: ['15 miles', '24 km'] },
+  { m: 800, name: 'A short walk', far: ['half a mile', '800 m'] },
+  { m: 1600, name: 'A longer walk', far: ['1 mile', '1.6 km'] },
+  { m: 8000, name: 'A short drive', far: ['5 miles', '8 km'] },
+  { m: 24000, name: 'A longer drive', far: ['15 miles', '24 km'] },
 ];
-const draft = { place: null, reach: 8000, count: 12, skipChains: true };
+const FEW = 30; // shops shown before "Show all"
+// What's been filled in so far on the two pages that ask for a place.
+const draft = { place: null, reach: 8000, skipChains: true, label: '' };
+const extra = { place: null, name: '' };
+const asking = () => (current().kind === 'new' ? draft : extra);
 
 // ---- Small helpers ----
 
@@ -40,7 +49,8 @@ const useMiles = /-(US|GB|LR|MM)\b/i.test(navigator.language);
 const far = (r) => r.far[useMiles ? 0 : 1];
 const distance = (m) => {
   const v = useMiles ? m / 1609.34 : m / 1000;
-  return `${v < 0.1 ? '0.1' : v < 10 ? v.toFixed(1) : Math.round(v)} ${useMiles ? 'mi' : 'km'}`;
+  if (v < 0.1) return useMiles ? `${Math.max(50, Math.round((m * 3.281) / 50) * 50)} ft` : `${Math.max(10, Math.round(m / 10) * 10)} m`;
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${useMiles ? 'mi' : 'km'}`;
 };
 const today = () => {
   const d = new Date();
@@ -56,11 +66,27 @@ const niceHours = (h) =>
   h && h.length < 130
     ? h.split(/;\s*/).map((x) => esc(x.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH)\b/g, (d) => DAYS[d]).replace(/,(?=\S)/g, ', '))).join('<br>')
     : '';
-const mapsUrl = (book, s) => {
-  const where = [s.name, s.street, s.city || book.label].filter(Boolean).join(', ');
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`;
-};
-const doneCount = (b) => b.pages.filter((p) => p.status === 'done').length;
+const encode = encodeURIComponent;
+/** Turn-by-turn directions from wherever you are. A full address beats a dot on the map, if we have one. */
+function directions(book, s) {
+  const to = encode(s.street && s.city ? [s.name, s.street, s.city].join(', ') : `${s.lat},${s.lon}`);
+  const walk = isWalk(book);
+  return {
+    google: `https://www.google.com/maps/dir/?api=1&destination=${to}&travelmode=${walk ? 'walking' : 'driving'}`,
+    apple: `https://maps.apple.com/?daddr=${to}&dirflg=${walk ? 'w' : 'd'}`,
+  };
+}
+const lookUp = (book, s) => `https://www.google.com/maps/search/?api=1&query=${encode([s.name, s.street, s.city || book.label].filter(Boolean).join(', '))}`;
+const onApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+
+const ours = (book) => Boolean(seats(book, state.names || []));
+/** The two people a book is about: you, or whoever sent it. */
+const people = (book) => (ours(book) ? state.names : book.names);
+const booksOf = (book) => (ours(book) ? live().filter(ours) : [book]);
+const records = (book) => (book && !ours(book) ? gather([book], book.names) : gather(live(), state.names || []));
+const inView = (book, seen = records(book)) => book.shops.filter((s) => !s.out && (!(book.skipChains && s.chain) || tried(seen.get(s.id))));
+/** Distances run from the middle of the book, or from you once you've asked for that. */
+const awayFrom = (book, s) => metersBetween(ui.sort === 'here' && ui.here ? ui.here : book, s);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 let toastTimer;
@@ -72,17 +98,22 @@ function toast(text) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
 }
 
-function ask(text, yes) {
+/** Asks before doing something. With `words`, asks for a name instead, starting from that one. */
+function ask(text, yes, words = null) {
   const d = $('#ask');
+  const box = $('#ask-words');
   $('#ask-text').textContent = text;
   $('#ask-yes').textContent = yes;
+  box.hidden = words === null;
+  box.value = words ?? '';
   d.returnValue = 'no';
   d.showModal();
-  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes'), { once: true }));
+  if (words !== null) box.select();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes' && (words === null || box.value.trim())), { once: true }));
 }
 
-const cups = (n, who) =>
-  `<span class="cups" role="img" aria-label="${esc(who)}: ${n ? `${n} out of 5 cups` : 'no rating'}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}">${mug()}</i>`).join('')}</span>`;
+const beans = (n, label) =>
+  `<span class="beans" role="img" aria-label="${esc(label)}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= Math.round(n) ? 'on' : ''}">${bean()}</i>`).join('')}</span>`;
 
 // ---- Views ----
 
@@ -94,8 +125,8 @@ function header() {
 function welcome() {
   return `<section class="hero">
     <div class="hero-text">
-      <h1 tabindex="-1">A coffee date is hiding under every page</h1>
-      <p>Make a scratch-off book from the coffee shops around you. Pick a page, scratch it together, then go and do what it says.</p>
+      <h1 tabindex="-1">A book for two of the coffee shops around you</h1>
+      <p>Make one for home, for a new city, or for a single neighborhood. See every shop nearby, go try them, and keep what you loved about each one.</p>
       <form id="names-form" class="names">
         <label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" required></label>
         <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" required></label>
@@ -107,41 +138,37 @@ function welcome() {
   </section>`;
 }
 
-const cover = (b) => {
+const cover = (all) => (b) => {
   const c = COVERS[b.cover];
-  const n = doneCount(b);
+  const seen = ours(b) ? all : records(b);
+  const shops = inView(b, seen);
+  const n = shops.filter((s) => tried(seen.get(s.id))).length;
   return `<a class="cover" href="#/book/${b.id}" style="--bg:${c.bg};--on:${c.ink};--spine:${c.spine}">
     <span class="cover-art">${coverArt(b.cover)}</span>
     <strong>${esc(b.label)}</strong>
-    <span class="cover-sub">${n === b.pages.length ? 'Every date done' : `${n} of ${plural(b.pages.length, 'date')} done`}</span>
+    <span class="cover-sub">${plural(shops.length, 'shop')}${n ? `, ${n} tried` : ''}</span>
   </a>`;
 };
 
 function shelf() {
   const [a, b] = state.names;
   const books = live().reverse();
-  const open = books.flatMap((bk) => bk.pages.filter((p) => p.status === 'open').map((p) => ({ bk, p })));
-  const t = tally(live(), state.names);
+  const seen = records();
+  const t = tally(seen);
   const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="wrap">
     <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
     ${syncLine()}
-    ${open
-      .map(
-        ({ bk, p }) => `<a class="due" href="#/book/${bk.id}/${p.id}">
-        <span><b>You scratched it, so you’re doing it</b>${esc(challengeFor(p, bk.names).title)} at ${esc(p.shop.name)}, ${esc(bk.label)}</span><span class="go">Open page</span></a>`,
-      )
-      .join('')}
-    <div class="shelf">${books.map(cover).join('')}
+    <div class="shelf">${books.map(cover(seen)).join('')}
       <a class="cover blank" href="#/new"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
     </div>
     ${
-      t.dates
+      t.shops
         ? `<h2>So far</h2><dl class="tally">
-        <div><dt>Dates done</dt><dd>${t.dates}</dd></div>
-        <div><dt>Places</dt><dd>${t.towns}</dd></div>
+        <div><dt>Shops tried</dt><dd>${t.shops}</dd></div>
+        <div><dt>Visits</dt><dd>${t.visits}</dd></div>
         ${state.names.map((n, i) => `<div><dt>${esc(n)}’s average</dt><dd>${t.averages[i] ? t.averages[i].toFixed(1) : 'None yet'}</dd></div>`).join('')}
-        ${t.best ? `<div class="wide"><dt>Favorite so far</dt><dd><a href="#/book/${t.best.book.id}/${t.best.id}">${esc(t.best.shop.name)}</a></dd></div>` : ''}
+        ${t.best ? `<div class="wide"><dt>Favorite so far</dt><dd><a href="#/book/${t.best.book.id}/${t.best.shop.id}">${esc(t.best.shop.name)}</a></dd></div>` : ''}
       </dl>`
         : ''
     }
@@ -150,127 +177,179 @@ function shelf() {
 }
 
 function newBook() {
-  const radio = (name, value, on, title, sub) =>
-    `<label class="pick"><input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}><span><b>${title}</b>${sub}</span></label>`;
   return `<section class="wrap narrow">
     <h1 tabindex="-1">Make a new book</h1>
     <form id="book-form">
-      <fieldset><legend>Where will you be?</legend>
+      <fieldset><legend>Where should we look?</legend>
         <div id="place">${placePicker()}</div>
       </fieldset>
       <fieldset><legend>How far will you go?</legend>
-        <div class="picks">${REACH.map((r) => radio('reach', r.m, draft.reach === r.m, r.name, `Within ${far(r)}`)).join('')}</div>
+        <div class="picks">${REACH.map((r) => `<label class="pick"><input type="radio" name="reach" value="${r.m}" ${draft.reach === r.m ? 'checked' : ''}><span><b>${r.name}</b>Within ${far(r)}</span></label>`).join('')}</div>
       </fieldset>
-      <fieldset><legend>How many dates?</legend>
-        <div class="picks">${[[6, 'A weekend away'], [12, 'One a month'], [24, 'Two a month']].map(([n, sub]) => radio('count', n, draft.count === n, n, sub)).join('')}</div>
-      </fieldset>
-      <label class="check"><input type="checkbox" id="skip-chains" name="skipChains" ${draft.skipChains ? 'checked' : ''}><span><b>Skip the big chains</b>Independent coffee shops only</span></label>
+      <label for="book-name" class="gap">Name this book<input id="book-name" name="label" maxlength="60" autocomplete="off" value="${esc(draft.label)}" placeholder="${esc(bookName(draft))}"></label>
+      <label class="check"><input type="checkbox" id="skip-chains" name="skipChains" ${draft.skipChains ? 'checked' : ''}><span><b>Leave out the chains</b>You can still show them later</span></label>
       <p id="problem" class="problem" role="alert"></p>
       <button class="big" id="make">Make our book</button>
     </form>
   </section>`;
 }
 
+/** "Baker, Denver" for a walk around a neighborhood, "Denver" for a drive. */
+function bookName({ place, reach }) {
+  if (!place) return 'Our neighborhood';
+  const { area, town, exactly } = place;
+  return (area && (exactly || reach <= 2000) ? [...new Set([area, town])].filter(Boolean).join(', ') : town || area) || 'Around us';
+}
+
+/** A place, with a map to check it's the right one. Used for a new book and for adding a shop. */
 function placePicker() {
-  if (draft.place)
-    return `<p class="chosen">${icon('pin')}<span><b>${esc(draft.place.name)}</b>${esc(draft.place.detail || '')}</span><button type="button" class="quiet" data-act="clear-place">Change</button></p>`;
+  const { place } = asking();
+  const forBook = asking() === draft;
+  if (place)
+    return `<p class="chosen">${icon('pin')}<span><b>${esc(place.name)}</b>${esc(place.detail || '')}</span><button type="button" class="quiet" data-act="clear-place">Change</button></p>
+      ${place.acc > 200 ? `<p class="rough">Your device only gave a rough spot, somewhere within ${distance(place.acc)}. Move the pin to where you really are. On a phone, turning on “Precise Location” for your browser fixes this.</p>` : ''}
+      <div id="area-map" class="map"></div>
+      <p class="small">${forBook ? 'We measure from the pin.' : 'The shop goes where the pin is.'} Drag it or tap the map to move it.</p>`;
   return `<button type="button" class="soft" data-act="near-me">${icon('pin')}Use where we are now</button>
-    <label for="place-search">Or search for a city, neighborhood or hotel<input id="place-search" type="search" autocomplete="off" placeholder="Lisbon, Portugal"></label>
+    <label for="place-search">${forBook ? 'Or search for a city, neighborhood or hotel' : 'Or search for the shop or its address'}<input id="place-search" type="search" autocomplete="off" placeholder="${forBook ? 'Lisbon, Portugal' : 'Name or street address'}" value="${forBook ? '' : esc(extra.name)}"></label>
     <ul id="found" class="found"></ul>
-    <p class="small">Your location goes only to OpenStreetMap search services, to look up shops.</p>`;
+    <p class="small">Your location goes only to the free map services that look up shops.</p>`;
 }
-
-const hints = (book, page, ch) =>
-  [
-    [ch.mood, MOODS[ch.mood]],
-    ['clock', ch.mins >= 60 ? (ch.mins % 60 ? `${Math.floor(ch.mins / 60)} hr ${ch.mins % 60} min` : `${ch.mins / 60} hr`) : `${ch.mins} min`],
-    ['coin', ch.extra ? 'A little extra' : 'Just coffee'],
-    ['pin', distance(page.shop.dist)],
-  ]
-    .map(([i, t]) => `<li>${icon(i)}${esc(t)}</li>`)
-    .join('');
-
-function pageCard(book, page, i) {
-  const ch = challengeFor(page, book.names);
-  const href = `#/book/${book.id}/${page.id}`;
-  if (page.status === 'sealed')
-    return `<li><a class="leaf sealed" href="${href}"><span class="num">${i + 1}</span><ul class="hints">${hints(book, page, ch)}</ul></a></li>`;
-  if (page.status === 'open')
-    return `<li><a class="leaf open" href="${href}"><span class="tag">Scratched</span><b>${esc(ch.title)}</b><span>${esc(page.shop.name)}</span></a></li>`;
-  const stars = page.log.stars.filter(Boolean);
-  return `<li><a class="leaf done" href="${href}"><span class="thumb" ${page.log.photos[0] ? `data-photo="${page.log.photos[0]}"` : ''}>${thumbArt(i)}</span>
-    <b>${esc(page.shop.name)}</b><span>${stars.length ? `${(stars.reduce((x, y) => x + y, 0) / stars.length).toFixed(1)} of 5 cups` : esc(niceDate(page.log.date))}</span></a></li>`;
+function redrawPicker() {
+  if (!$('#place')) return;
+  $('#place').innerHTML = placePicker();
+  nameHint();
+  drawMap();
 }
-
-const thumbArt = (i) =>
-  `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="#b4182d"/>${cup(i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 'latte' : 'black', turn: 30 + i * 47 })}</svg>`;
+const nameHint = () => $('#book-name') && ($('#book-name').placeholder = bookName(draft));
 
 function bookView(book) {
   const c = COVERS[book.cover];
-  const left = book.pages.filter((p) => p.status === 'sealed').length;
-  const n = doneCount(book);
+  const seen = records(book);
+  const shops = inView(book, seen);
+  const n = shops.filter((s) => tried(seen.get(s.id))).length;
+  const chains = book.shops.filter((s) => s.chain && !s.out);
+  const out = book.shops.filter((s) => s.out);
   const reach = REACH.find((r) => r.m === book.radius);
+  const chip = (by, text) => `<button class="chip" data-act="sort" data-by="${by}" aria-pressed="${ui.sort === by}">${text}</button>`;
   return `<section class="bookband" style="--bg:${c.bg};--on:${c.ink}">
       <div class="wrap">
         <div><h1 tabindex="-1">${esc(book.label)}</h1>
-          <p>${plural(book.pages.length, 'coffee date')}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${n} done, ${left} still sealed.` : 'Pick a page by its hints, or let chance decide.'}</p>
-          <div class="bar" role="img" aria-label="${n} of ${book.pages.length} done"><i style="width:${(100 * n) / book.pages.length}%"></i></div>
-          <div class="row">${left ? '<button data-act="surprise" class="onband">Pick one for us</button>' : ''}<button data-act="share" class="ghost">Share this book</button></div>
+          <p>${plural(shops.length, 'coffee shop')}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${ours(book) ? 'You’ve' : 'They’ve'} tried ${n}.` : 'Go wherever looks good.'}</p>
+          <div class="row"><button data-act="share" class="ghost">Share this book</button><button data-act="rename" class="ghost">Rename</button></div>
         </div>
         <div class="band-art">${coverArt(book.cover)}</div>
       </div>
     </section>
     <section class="wrap">
-      <ol class="leaves">${book.pages.map((p, i) => pageCard(book, p, i)).join('')}</ol>
-      <p class="end"><button class="textbtn" data-act="delete-book">Delete this book</button></p>
+      ${book.whole ? '' : '<div class="notice"><p><b>Some shops may be missing.</b> Look again to fill in the rest of the area.</p><button data-act="more-shops">Look again</button></div>'}
+      <div id="book-map" class="map tall"></div>
+      <div class="tools">
+        <label for="find" class="find">${icon('search')}<span class="sr">Find a shop in this book</span><input id="find" type="search" autocomplete="off" placeholder="Find a shop" value="${esc(ui.find)}"></label>
+        <div class="chips" role="group" aria-label="Sort by">${chip('near', 'Closest')}${chip('here', 'Near us now')}${chip('beans', 'Favorites')}</div>
+      </div>
+      <ol class="shops" id="shops">${shopRows(book, seen)}</ol>
+      <div class="extras">
+        <h2>Not seeing one you know?</h2>
+        <div class="row"><button class="quiet" data-act="more-shops">Look for more shops</button><a class="btn quiet" href="#/book/${book.id}/add">Add one yourself</a>${chains.length ? `<button class="quiet" data-act="chains">${book.skipChains ? `Show ${plural(chains.length, 'chain shop')}` : 'Hide the chains'}</button>` : ''}</div>
+        ${out.length ? `<h2>Taken out of this book</h2><ul class="trash">${out.map((s) => `<li><span><b>${esc(s.name)}</b>${esc(s.street)}</span><button class="quiet" data-act="put-back" data-id="${s.id}">Put back</button></li>`).join('')}</ul>` : ''}
+        <p class="end"><button class="textbtn" data-act="delete-book">Delete this book</button></p>
+      </div>
     </section>`;
 }
 
-function shopSide(book, page) {
-  const s = page.shop;
-  const hours = niceHours(s.hours);
-  return `<h1 tabindex="-1">${esc(s.name)}</h1>
-    <p class="addr">${[s.street, s.city || book.label].filter(Boolean).map(esc).join(', ')}<br>${distance(s.dist)} from where you made this book</p>
+/** The shops to list, in the order you asked for. Numbers match the pins on the map. */
+function listed(book, seen) {
+  const words = plain(ui.find).split(/\s+/).filter(Boolean);
+  const list = inView(book, seen)
+    .filter((s) => words.every((w) => plain(`${s.name} ${s.street}`).includes(w)))
+    .map((s) => ({ shop: s, record: seen.get(s.id), away: awayFrom(book, s) }))
+    .sort((a, b) => (ui.sort === 'beans' ? average(b.record) - average(a.record) || tried(b.record) - tried(a.record) : 0) || a.away - b.away);
+  return { total: list.length, rows: ui.all === book.id || words.length ? list : list.slice(0, FEW) };
+}
+const plain = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}|['’]/gu, '');
+
+function shopRows(book, seen) {
+  const { total, rows } = listed(book, seen);
+  if (!rows.length)
+    return `<li class="none"><p>${ui.find ? `No “${esc(ui.find)}” in this book.` : 'Nothing to show here yet.'}</p>${ui.find ? `<a class="btn quiet" href="#/book/${book.id}/add">Add it yourself</a>` : ''}</li>`;
+  return `${rows
+    .map(({ shop: s, record, away }, i) => {
+      const score = average(record);
+      const been = record?.visits.length;
+      return `<li><a class="shop${tried(record) ? ' been' : ''}" href="#/book/${book.id}/${s.id}"><span class="n">${i + 1}</span>
+        <span class="what"><b>${esc(s.name)}</b><span>${[distance(away), esc(s.street)].filter(Boolean).join(', ')}</span></span>
+        ${tried(record) ? `<span class="score">${score ? beans(score, `${score.toFixed(1)} out of 5 beans`) : ''}${been ? `<span>${plural(been, 'visit')}</span>` : ''}</span>` : ''}</a></li>`;
+    })
+    .join('')}${rows.length < total ? `<li class="none"><button class="quiet" data-act="show-all">Show all ${total}</button></li>` : ''}`;
+}
+
+function addView(book) {
+  return `<section class="wrap narrow"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a></p>
+    <h1 tabindex="-1">Add a coffee shop</h1>
+    <form id="add-form">
+      <label for="shop-name" class="gap">What’s it called?<input id="shop-name" name="name" maxlength="100" autocomplete="off" value="${esc(extra.name)}" required></label>
+      <fieldset><legend>Where is it?</legend><div id="place">${placePicker()}</div></fieldset>
+      <p id="problem" class="problem" role="alert"></p>
+      <button class="big">Add to our book</button>
+    </form></section>`;
+}
+
+const thumbArt = (i) =>
+  `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="#b4182d"/>${cup(i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 'latte' : 'black', turn: 30 + i * 47 })}</svg>`;
+
+function shopView(book, shop) {
+  const c = COVERS[book.cover];
+  const record = records(book).get(shop.id) || { beans: [0, 0], visits: [] };
+  const names = people(book);
+  const whose = ours(book) ? 'Our' : 'Their';
+  const idea = ideaFor(shop.id, names, ui.ideas[shop.id]);
+  const go = directions(book, shop);
+  const hours = niceHours(shop.hours);
+  const fromHere = ui.sort === 'here' && ui.here;
+  const rate = (i) => `<div class="person" role="group" aria-label="${esc(names[i])}’s beans"><b>${esc(names[i])}</b><span class="rate">${[1, 2, 3, 4, 5]
+    .map((n) => `<button class="${n <= record.beans[i] ? 'on' : ''}" data-act="bean" data-who="${i}" data-n="${n}" aria-pressed="${n === record.beans[i]}" aria-label="${plural(n, 'bean')}">${bean()}</button>`)
+    .join('')}</span></div>`;
+  const score = average(record);
+  const rating = `<h2 class="beans-top">${whose} beans</h2><div class="ours">${rate(0)}${rate(1)}</div>${record.beans.every(Boolean) ? `<p class="both">${score.toFixed(1)} out of 5 together</p>` : ''}`;
+  const left = `<h1 tabindex="-1">${esc(shop.name)}</h1>
+    <p class="addr">${[shop.street, shop.city].filter(Boolean).map((x) => `${esc(x)}<br>`).join('')}${distance(awayFrom(book, shop))} ${fromHere ? 'from where you are now' : 'from the middle of this book'}</p>
     ${hours ? `<p class="hours"><b>Listed hours</b>${hours}</p>` : ''}
-    <div class="row"><a class="btn" href="${esc(mapsUrl(book, s))}" target="_blank" rel="noopener">Directions and hours</a>${s.web ? `<a class="btn quiet" href="${esc(s.web)}" target="_blank" rel="noopener">Website</a>` : ''}</div>`;
+    ${onApple ? '<p class="with">Directions with</p>' : ''}<div class="row"><a class="btn big" href="${esc(go.google)}" target="_blank" rel="noopener">${icon('route')}${onApple ? 'Google Maps' : 'Directions'}</a>${onApple ? `<a class="btn big" href="${esc(go.apple)}" target="_blank" rel="noopener">${icon('route')}Apple Maps</a>` : ''}</div>
+    <div class="row links"><a href="${esc(lookUp(book, shop))}" target="_blank" rel="noopener">Photos and reviews</a>${shop.web ? `<a href="${esc(shop.web)}" target="_blank" rel="noopener">Website</a>` : ''}</div>
+    ${rating}`;
+  const right = `<div class="visits-top"><h2>${whose} visits</h2><button data-act="visit">Add a visit</button></div>
+    ${record.visits.length ? record.visits.map((v, i) => visitCard(v, i, names)).join('') : '<p class="small">Nothing here yet. After you’ve been, add what you had, what you loved and a photo or two.</p>'}
+    <div class="idea"><p class="tag">${icon(idea.mood)}If you feel like it</p><h2>${esc(idea.title)}</h2><p>${esc(idea.text)}</p>${idea.bring ? `<p class="bring">${icon('bag')}Bring ${esc(idea.bring)}</p>` : ''}
+      <button class="textbtn" data-act="next-idea">Another idea</button></div>
+    <p class="end"><button class="textbtn" data-act="take-out">Closed, or not for us? Take it out of this book</button></p>`;
+  const editing = ui.editing.startsWith(`${book.id}/${shop.id}/`);
+  return `<section class="wrap"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a></p>
+    <div class="spread" style="--bg:${c.bg}">${editing ? visitForm(shop, names) : `<div class="side">${left}</div><div class="side">${right}</div>`}</div></section>`;
 }
 
-function sealedView(book, page, i) {
-  const ch = challengeFor(page, book.names);
-  return `<div class="side"><p class="tag">Sealed</p><h1 tabindex="-1">Date ${i + 1}</h1>
-      <ul class="hints large">${hints(book, page, ch)}${ch.bring ? `<li>${icon('bag')}Bring ${esc(ch.bring)}</li>` : ''}</ul>
-      <p>The shop and the challenge are under the foil. Once you scratch it, you’re doing it.</p>
-      <button class="textbtn" data-act="reveal">Reveal without scratching</button></div>
-    <div class="side scratch"><div class="under" inert aria-hidden="true"><h2>${esc(ch.title)}</h2><p>${esc(ch.text)}</p><p class="at">at <b>${esc(page.shop.name)}</b></p></div>
-      <canvas id="foil" aria-hidden="true"></canvas></div>`;
+function visitCard(v, i, names) {
+  const [first, ...others] = v.photos;
+  return `<article class="visit">
+    ${first ? `<div class="print" data-photo="${first}">${thumbArt(i)}</div>` : ''}
+    ${others.length ? `<div class="strip">${others.map((id) => `<span class="frame" data-photo="${id}"></span>`).join('')}</div>` : ''}
+    <h3>${esc(niceDate(v.date)) || 'A visit'}</h3>
+    ${v.note ? `<p class="note">${esc(v.note)}</p>` : ''}
+    ${names.map((n, k) => (v.orders[k] ? `<p class="had"><b>${esc(n)} had</b> ${esc(v.orders[k])}</p>` : '')).join('')}
+    <button class="textbtn" data-act="visit" data-id="${v.id}">Edit</button></article>`;
 }
 
-function openView(book, page) {
-  const ch = challengeFor(page, book.names);
-  const vetoes = book.names.map((n, i) => (book.vetoes[i] ? '' : `<button class="textbtn" data-act="veto" data-who="${i}">Use ${esc(n)}’s veto</button>`)).join('');
-  return `<div class="side">${shopSide(book, page)}
-      <p class="end"><button class="textbtn" data-act="swap">Closed or can’t go? Swap the shop</button></p></div>
-    <div class="side"><p class="tag">${MOODS[ch.mood]}</p><h2 class="dare">${esc(ch.title)}</h2><p class="text">${esc(ch.text)}</p>
-      ${ch.bring ? `<p class="bring">${icon('bag')}Bring ${esc(ch.bring)}</p>` : ''}
-      <button class="big" data-act="log">We did it</button>
-      <p class="end">${vetoes ? `${vetoes}<span class="small">One veto each per book, for a new challenge.</span>` : '<span class="small">Both vetoes are spent. You’re doing this one.</span>'}</p></div>`;
-}
-
-function logView(book, page) {
-  const log = page.log || cleanLog({ date: today(), again: true });
-  const person = (i) => `<fieldset class="person"><legend>${esc(book.names[i])}</legend>
-      <label for="order-${i}">What did you order?<input id="order-${i}" name="order${i}" maxlength="120" value="${esc(log.orders[i])}"></label>
-      <div class="rate" role="radiogroup" aria-label="${esc(book.names[i])}’s rating">${[1, 2, 3, 4, 5]
-        .map((n) => `<label><input type="radio" name="stars${i}" value="${n}" ${log.stars[i] === n ? 'checked' : ''}><span>${mug()}</span><em>${plural(n, 'cup')}</em></label>`)
-        .join('')}</div></fieldset>`;
-  return `<form id="log-form" class="logform">
-      <div class="side"><h1 tabindex="-1">How was it?</h1><p>${esc(challengeFor(page, book.names).title)} at ${esc(page.shop.name)}</p>
+function visitForm(shop, names) {
+  const v = ui.base || cleanVisit({ date: today() });
+  const order = (i) => `<label for="order-${i}">What did ${esc(names[i])} have?<input id="order-${i}" name="order${i}" maxlength="120" autocomplete="off" value="${esc(v.orders[i])}"></label>`;
+  return `<form id="visit-form" class="logform">
+      <div class="side"><h1 tabindex="-1">${ui.base ? 'Your visit' : 'How was it?'}</h1><p>${esc(shop.name)}</p>
         <div class="prints" id="prints">${prints()}</div>
-        <label for="date">Date<input type="date" id="date" name="date" value="${esc(log.date)}" max="${today()}"></label></div>
-      <div class="side">${person(0)}${person(1)}
-        <label for="note">What do you want to remember?<textarea id="note" name="note" rows="4" maxlength="2000">${esc(log.note)}</textarea></label>
-        <label class="check"><input type="checkbox" id="again" name="again" ${log.again ? 'checked' : ''}><span><b>We’d go back</b></span></label>
-        <div class="row"><button class="big">Save this date</button><button type="button" class="quiet" data-act="cancel-log">Cancel</button></div></div>
+        <label for="date">Date<input type="date" id="date" name="date" value="${esc(v.date)}" max="${today()}"></label></div>
+      <div class="side"><label for="note">What did you enjoy?<textarea id="note" name="note" rows="6" maxlength="2000" placeholder="The corner table, the almond croissant, the rain outside…">${esc(v.note)}</textarea></label>
+        ${order(0)}${order(1)}
+        <div class="row"><button class="big">Save this visit</button><button type="button" class="quiet" data-act="cancel-visit">Cancel</button></div>
+        ${ui.base ? '<p class="end"><button type="button" class="textbtn" data-act="delete-visit">Delete this visit</button></p>' : ''}</div>
     </form>`;
 }
 
@@ -278,34 +357,7 @@ function logView(book, page) {
 function prints() {
   const n = ui.photos.length;
   return `${ui.photos.map((id, i) => `<span class="shot"><span class="frame" data-photo="${id}"></span><button type="button" class="off" data-act="drop-photo" data-id="${id}" aria-label="Remove photo ${i + 1}">×</button></span>`).join('')}
-    ${n < MAX_PHOTOS ? `<label class="shot add" for="photo"><span class="empty">${n ? 'Add another' : 'Add a photo of the two of you'}</span><input type="file" id="photo" accept="image/*" multiple></label>` : ''}`;
-}
-
-function doneView(book, page, i) {
-  const ch = challengeFor(page, book.names);
-  const { log, shop } = page;
-  const more = book.pages.some((p) => p.status === 'sealed');
-  const [first, ...others] = log.photos;
-  return `<div class="side"><div class="print" ${first ? `data-photo="${first}"` : ''}>${thumbArt(i)}</div>
-      ${others.length ? `<div class="strip">${others.map((id) => `<span class="frame" data-photo="${id}"></span>`).join('')}</div>` : ''}
-      <h1 tabindex="-1">${esc(shop.name)}</h1><p class="addr">${[niceDate(log.date), shop.city || book.label].filter(Boolean).map(esc).join(', ')}</p>
-      ${log.again ? `<p class="bring">${icon('check')}We’d go back</p>` : ''}</div>
-    <div class="side"><p class="tag">${MOODS[ch.mood]}</p><h2 class="dare">${esc(ch.title)}</h2><p class="text">${esc(ch.text)}</p>
-      <dl class="scores">${book.names.map((n, k) => `<div><dt>${esc(n)}</dt><dd>${cups(log.stars[k], n)}${log.orders[k] ? `<span>${esc(log.orders[k])}</span>` : ''}</dd></div>`).join('')}</dl>
-      ${log.note ? `<blockquote>${esc(log.note)}</blockquote>` : ''}
-      <div class="row">${more ? '<button data-act="surprise">Pick our next one</button>' : ''}<button class="quiet" data-act="log">Edit</button><a class="btn quiet" href="${esc(mapsUrl(book, shop))}" target="_blank" rel="noopener">Map</a></div></div>`;
-}
-
-function pageView(book, page) {
-  const i = book.pages.indexOf(page);
-  const c = COVERS[book.cover];
-  const inner =
-    ui.logging === pageKey(book, page) ? logView(book, page)
-    : page.status === 'sealed' ? sealedView(book, page, i)
-    : page.status === 'open' ? openView(book, page)
-    : doneView(book, page, i);
-  return `<section class="wrap"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a><span>Page ${i + 1} of ${book.pages.length}</span></p>
-    <div class="spread" style="--bg:${c.bg}">${inner}</div></section>`;
+    ${n < MAX_PHOTOS ? `<label class="shot add" for="photo"><span class="empty">${n ? 'Add another' : 'Add a photo'}</span><input type="file" id="photo" accept="image/*" multiple></label>` : ''}`;
 }
 
 function us() {
@@ -322,11 +374,11 @@ function us() {
     }
     ${
       deleted.length
-        ? `<div class="panel"><h2>Deleted books</h2><ul class="trash">${deleted.map((x) => `<li><span><b>${esc(x.label)}</b>${doneCount(x)} of ${plural(x.pages.length, 'date')} done</span><button class="quiet" data-act="bring-back" data-id="${x.id}">Bring back</button></li>`).join('')}</ul></div>`
+        ? `<div class="panel"><h2>Deleted books</h2><ul class="trash">${deleted.map((x) => `<li><span><b>${esc(x.label)}</b>${plural(inView(x).length, 'shop')}</span><button class="quiet" data-act="bring-back" data-id="${x.id}">Bring back</button></li>`).join('')}</ul></div>`
         : ''
     }
     <form id="link-form" class="panel"><h2>Open a shared book</h2>
-      <p>Paste a book link someone sent you. If you already have that book, their ratings and notes are added to yours.</p>
+      <p>Paste a book link someone sent you. If you already have that book, their beans and notes are added to yours.</p>
       <label for="link">Book link<input id="link" name="link" autocomplete="off" required></label><button>Open book</button></form>
     <div class="panel"><h2>Keep a backup</h2>
       <p>${cloud.cloudReady ? 'A file with every book, note and photo, to keep somewhere of your own. Saving one or two a year is plenty.' : 'Your books and photos live on this device, not on a server. Save a backup file now and then, or use one to move to a new phone.'}</p>
@@ -393,13 +445,14 @@ const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page 
 
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 function current() {
-  const [kind, id, pid] = route();
+  const [kind, id, sid] = route();
   const book = kind === 'book' ? live().find((b) => b.id === id) : null;
-  return { kind, book, page: book?.pages.find((p) => p.id === pid) || null, pid };
+  return { kind, book, sid, shop: book?.shops.find((s) => s.id === sid) || null };
 }
+const snapshot = () => JSON.stringify([location.hash, state.names, state.books]);
 
 async function render({ keepScroll = false } = {}) {
-  const { kind, book, page, pid } = current();
+  const { kind, book, shop, sid } = current();
   if (kind === 'join') return join(route()[1]);
   for (const u of ui.urls.splice(0)) URL.revokeObjectURL(u);
   header();
@@ -408,21 +461,65 @@ async function render({ keepScroll = false } = {}) {
   else if (kind === 'pin' && cloud.cloudReady) html = pinPage(route()[1]);
   else if (!state.names) html = welcome();
   else if (kind === 'new') html = newBook();
-  else if (kind === 'book') html = !book || (pid && !page) ? missing() : page ? pageView(book, page) : bookView(book);
+  else if (kind === 'book') html = !book || (sid && sid !== 'add' && !shop) ? missing() : sid === 'add' ? addView(book) : shop ? shopView(book, shop) : bookView(book);
   else html = shelf();
   app.innerHTML = html;
-  ui.drawn = JSON.stringify([page, book?.names]);
-  document.title = book ? `${book.label} · Two Sugars` : 'Two Sugars';
+  ui.drawn = snapshot();
+  document.title = book ? `${shop ? shop.name : book.label} · Two Sugars` : 'Two Sugars';
   if (!keepScroll) {
     scrollTo(0, 0);
     $('h1', app)?.focus({ preventScroll: true });
   }
   showPhotos();
-  const foil = $('#foil');
-  if (foil) {
-    await document.fonts?.load('30px Caprasimo').catch(() => {});
-    if (foil.isConnected) scratchPanel(foil, () => foil.isConnected && actions.reveal());
+  drawMap();
+  if (sid === 'add' && !extra.place) lookFor(extra.name);
+}
+
+/** Put the map on the page, if this page has one. The page works without it. */
+let mapTurn = 0;
+async function drawMap() {
+  const turn = ++mapTurn;
+  ui.map?.remove();
+  ui.map = null;
+  const area = $('#area-map');
+  const shops = $('#book-map');
+  if (!area && !shops) return;
+  try {
+    const { book } = current();
+    const map = area ? await areaMap(area, asking().place, asking() === draft ? draft.reach : 60, movePin) : await shopsMap(shops, book, pins(book), ui.here);
+    if (turn === mapTurn) ui.map = map;
+    else map?.remove();
+  } catch (e) {
+    console.warn(e);
+    (area || shops).remove();
   }
+}
+const pins = (book) =>
+  listed(book, records(book)).rows.map(({ shop, record, away }, i) => ({
+    shop, n: i + 1, tried: tried(record), label: `<a href="#/book/${book.id}/${shop.id}"><b>${esc(shop.name)}</b></a><br>${distance(away)}`,
+  }));
+
+/** Redraw just the list and its pins, so the search box keeps your cursor. */
+function redrawList() {
+  const { book } = current();
+  if (!book || !$('#shops')) return;
+  $('#shops').innerHTML = shopRows(book, records(book));
+  for (const b of app.querySelectorAll('.chip')) b.setAttribute('aria-pressed', b.dataset.by === ui.sort);
+  ui.map?.show?.(pins(book), ui.here);
+}
+
+let moves = 0;
+async function movePin(at) {
+  const box = asking();
+  const turn = ++moves;
+  box.place = { ...at, name: 'The spot on the map', detail: '', area: '', town: '' };
+  $('.chosen b').textContent = box.place.name;
+  $('.chosen b').nextSibling?.remove();
+  $('.rough')?.remove();
+  const name = await townAt(at);
+  if (turn !== moves || !box.place) return;
+  Object.assign(box.place, name);
+  nameHint();
 }
 
 /** A photo from this device, or from the shared shelf (then kept here for next time). */
@@ -446,7 +543,7 @@ const showPhotos = () =>
 function fillPhoto(el, blob) {
   const img = new Image();
   img.src = URL.createObjectURL(blob);
-  img.alt = 'Your photo from this date';
+  img.alt = 'Your photo from this visit';
   ui.urls.push(img.src);
   el.replaceChildren(img);
 }
@@ -468,17 +565,6 @@ async function join(text) {
 
 // ---- Actions ----
 
-function touch(page, changes) {
-  Object.assign(page, changes, { at: Date.now() });
-  save();
-}
-
-function reveal(book, page) {
-  if (page.status !== 'sealed') return;
-  touch(page, { status: 'open' });
-  render();
-}
-
 async function share(book) {
   const url = `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`;
   const onPhone = matchMedia('(pointer: coarse)').matches;
@@ -486,55 +572,55 @@ async function share(book) {
     if (onPhone && navigator.share) await navigator.share({ title: `Our ${book.label} coffee book`, url });
     else {
       await navigator.clipboard.writeText(url);
-      toast('Link copied. It carries the pages, ratings and notes. Photos stay on this device.');
+      toast('Link copied. It carries the shops, your beans and your notes, but not your photos.');
     }
   } catch (e) {
     if (e.name !== 'AbortError') toast('Couldn’t share the link from this browser.');
   }
 }
 
-async function swap(book, page, btn) {
-  const others = () => usedIn(live()).shops;
-  book.spare = book.spare.filter((s) => !others().has(s.id));
-  if (!book.spare.length) {
-    btn.disabled = true;
-    btn.textContent = 'Looking for another shop…';
-    try {
-      const found = await findShops(book, book.radius);
-      ({ book, page } = current());
-      if (!page) return;
-      book.spare = rankShops(found, { skipChains: book.skipChains, exclude: others() }).slice(0, 12).map(slim);
-    } catch {
-      toast('Couldn’t reach the shop search. Check your connection and try again.');
-      return render({ keepScroll: true });
-    }
+/** Search this book's area again and add whatever isn't in it yet. */
+async function moreShops(btn) {
+  const { id, lat, lon, radius } = current().book;
+  btn.disabled = true;
+  btn.textContent = 'Looking…';
+  try {
+    const { shops, partial } = await findShops({ lat, lon }, radius);
+    const book = live().find((b) => b.id === id); // it may have changed while we looked
+    if (!book) return;
+    const n = addShops(book, shops, !partial);
+    save();
+    toast(n ? `Added ${plural(n, 'shop')}.` : partial ? 'Nothing new yet, but one of our two maps didn’t answer. Try again later.' : 'Nothing new. This book has every shop we could find.');
+  } catch {
+    toast('Couldn’t reach the shop search. Check your connection and try again in a minute.');
   }
-  if (!book.spare.length) {
-    toast('There are no unused shops left within this book’s range.');
-    return render({ keepScroll: true });
-  }
-  book.gone.push(page.shop.id);
-  touch(page, { shop: book.spare.shift() });
-  render();
-  toast(`New shop: ${page.shop.name}`);
+  if (current().book?.id === id && !current().sid) render({ keepScroll: true });
 }
 
+/** Every copy of a shop in the same people's books, so a rating given in one shows in all of them. */
+const copies = (shop) => booksOf(current().book).flatMap((b) => b.shops.filter((s) => s.id === shop.id).map((s) => ({ book: b, shop: s })));
+const findVisit = (shop, id) => copies(shop).flatMap((c) => c.shop.visits.filter((v) => v.id === id).map((visit) => ({ ...c, visit })))[0];
+
 const actions = {
+  'ask-no': () => $('#ask').close('no'),
   'clear-place'() {
-    draft.place = null;
-    $('#place').innerHTML = placePicker();
+    asking().place = null;
+    redrawPicker();
     $('#place-search').focus();
   },
   async 'near-me'(btn) {
     const label = btn.innerHTML;
+    const box = asking();
     btn.disabled = true;
-    btn.textContent = 'Finding you…';
+    btn.textContent = 'Finding exactly where you are…';
     $('#problem').textContent = '';
     try {
       const at = await whereAmI();
-      const town = await townAt(at);
-      draft.place = { ...at, label: town || 'Near us', name: 'Where we are now', detail: town };
-      if ($('#place')) $('#place').innerHTML = placePicker();
+      box.place = { ...at, name: 'Where we are now', detail: at.acc > 200 ? '' : `Accurate to about ${distance(at.acc)}`, area: '', town: '' };
+      if (asking() === box) redrawPicker();
+      const { place } = box;
+      Object.assign(place, await townAt(at));
+      nameHint();
     } catch (e) {
       btn.disabled = false;
       btn.innerHTML = label;
@@ -542,24 +628,61 @@ const actions = {
     }
   },
   choose(btn) {
-    draft.place = JSON.parse(btn.dataset.place);
+    const box = asking();
+    box.place = JSON.parse(btn.dataset.place);
     $('#problem').textContent = '';
-    $('#place').innerHTML = placePicker();
+    if (box === extra && !$('#shop-name').value.trim()) $('#shop-name').value = box.place.name;
+    redrawPicker();
   },
   wider() {
     draft.reach = REACH[REACH.findIndex((r) => r.m === draft.reach) + 1].m;
     $(`[name=reach][value="${draft.reach}"]`).checked = true;
+    ui.map?.reach?.(draft.reach);
     $('#book-form').requestSubmit();
   },
-  surprise() {
+  async sort(btn) {
+    const { by } = btn.dataset;
+    if (by === 'here') {
+      const label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Finding you…';
+      try {
+        ui.here = await whereAmI();
+        if (ui.here.acc > 500) toast(`Your device only gave a rough spot, within ${distance(ui.here.acc)}, so the order may be off.`);
+      } catch (e) {
+        return toast(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    }
+    ui.sort = by;
+    redrawList();
+  },
+  'show-all'() {
+    ui.all = current().book.id;
+    redrawList();
+  },
+  'more-shops': moreShops,
+  chains() {
     const { book } = current();
-    const sealed = book.pages.filter((p) => p.status === 'sealed');
-    go(`#/book/${book.id}/${sealed[Math.floor(Math.random() * sealed.length)].id}`);
+    book.skipChains = !book.skipChains;
+    save();
+    render({ keepScroll: true });
   },
   share: () => share(current().book),
+  async rename() {
+    const { id, label } = current().book;
+    const name = await ask('What should this book be called?', 'Save name', label);
+    const book = live().find((b) => b.id === id);
+    if (!name || !book) return;
+    book.label = name;
+    save();
+    render({ keepScroll: true });
+  },
   async 'delete-book'() {
     const { book } = current();
-    if (!(await ask(`Take your ${book.label} book off the shelf? You can bring it back from the “Us” page.`, 'Delete book'))) return;
+    if (!(await ask(`Take your ${book.label} book off the shelf, along with its visits? You can bring it back from the “Us” page.`, 'Delete book'))) return;
     const now = state.books.find((b) => b.id === book.id);
     if (now) now.deleted = Date.now();
     save();
@@ -570,31 +693,59 @@ const actions = {
     save();
     go(`#/book/${btn.dataset.id}`);
   },
-  reveal() {
-    const { book, page } = current();
-    if (page) reveal(book, page);
+  'take-out'() {
+    const { book, shop } = current();
+    Object.assign(shop, { out: true, at: Date.now() });
+    save();
+    go(`#/book/${book.id}`);
+    toast(`${shop.name} is out of this book. You can put it back at the bottom of the list.`);
   },
-  async veto(btn) {
+  'put-back'(btn) {
+    Object.assign(current().book.shops.find((s) => s.id === btn.dataset.id), { out: false, at: Date.now() });
+    save();
+    render({ keepScroll: true });
+  },
+  'next-idea'() {
+    const { shop } = current();
+    ui.ideas[shop.id] = (ui.ideas[shop.id] || 0) + 1;
+    render({ keepScroll: true });
+    $('[data-act=next-idea]').focus({ preventScroll: true });
+  },
+  /** Tap a bean to rate. Tap your rating again to clear it. */
+  bean(btn) {
+    const { shop } = current();
     const who = Number(btn.dataset.who);
-    if (!(await ask(`Use ${current().book.names[who]}’s only veto in this book?`, 'Use the veto'))) return;
-    const { book, page } = current();
-    if (!page || page.status !== 'open' || book.vetoes[who]) return toast('That page just changed on your other device.');
-    const used = usedIn(live()).challenges;
-    book.vetoes[who] = page.id;
-    touch(page, { ch: pickChallenges(1, used)[0] });
+    const n = Number(btn.dataset.n);
+    const now = records(current().book).get(shop.id)?.beans[who];
+    for (const c of copies(shop)) {
+      c.shop.beans[seats(c.book, people(c.book))[who]] = n === now ? 0 : n;
+      c.shop.at = Date.now();
+    }
+    save();
+    render({ keepScroll: true });
+    $(`[data-act=bean][data-who="${who}"][data-n="${n}"]`).focus({ preventScroll: true });
+  },
+  visit(btn) {
+    const { book, shop } = current();
+    const { id } = btn.dataset;
+    closeForm();
+    if (id) ui.base = inOurOrder(findVisit(shop, id));
+    ui.photos = [...(ui.base?.photos || [])];
+    ui.editing = visitKey(book, shop, id || 'new');
     render();
-    toast('Vetoed. Here’s your new challenge.');
   },
-  swap(btn) {
-    const { book, page } = current();
-    return swap(book, page, btn);
+  async 'delete-visit'() {
+    const { shop } = current();
+    const { id } = ui.base;
+    if (!(await ask('Delete this visit, with its notes and photos?', 'Delete visit'))) return;
+    const found = findVisit(shop, id);
+    if (found) found.shop.visits = found.shop.visits.filter((v) => v.id !== id);
+    closeForm();
+    save();
+    render();
   },
-  log() {
-    const { book, page } = current();
-    ui.logging = pageKey(book, page);
-    ui.base = structuredClone(page.log);
-    ui.photos = [...(page.log?.photos || [])];
-    ui.fresh.clear();
+  'cancel-visit'() {
+    closeForm();
     render();
   },
   'drop-photo'(btn) {
@@ -615,10 +766,6 @@ const actions = {
     go('#/');
     render();
   },
-  'cancel-log'() {
-    ui.logging = '';
-    render();
-  },
   async backup(btn) {
     btn.disabled = true;
     const a = document.createElement('a');
@@ -632,6 +779,11 @@ const actions = {
   },
 };
 
+/** A shared book may list the two of you the other way round, so orders are matched by name. */
+const swapped = (book) => seats(book, people(book))[0] === 1;
+const flip = (v, yes) => (yes ? { ...v, orders: [v.orders[1], v.orders[0]] } : v);
+const inOurOrder = (found) => (found ? flip(structuredClone(found.visit), swapped(found.book)) : null);
+
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-act]');
   if (btn) actions[btn.dataset.act]?.(btn);
@@ -643,7 +795,7 @@ const forms = {
     if (!names[0] || !names[1]) return toast('Add both names first.');
     const first = !state.names;
     if (state.names)
-      for (const b of state.books) b.names = b.names.map((n) => (state.names.includes(n) ? names[state.names.indexOf(n)] : n));
+      for (const b of state.books.filter(ours)) b.names = seats(b, state.names)[0] ? [names[1], names[0]] : [...names];
     state.names = names;
     state.namesAt = Date.now();
     save();
@@ -660,12 +812,12 @@ const forms = {
     return join(text);
   },
   'pin-form': usePin,
-  async 'log-form'(data) {
+  async 'visit-form'(data) {
     if (ui.saving) return;
     ui.saving = true;
     await ui.adding; // a photo picked a moment ago may still be on its way
     ui.saving = false;
-    if (!ui.logging) return;
+    if (!ui.editing) return;
     for (const [id, blob] of ui.fresh) {
       try {
         await store.putPhoto(id, blob);
@@ -674,26 +826,50 @@ const forms = {
         toast('A photo couldn’t be saved on this device, but everything else was.');
       }
     }
-    const { book, page } = current();
+    const { shop } = current();
     const { base, photos } = ui;
     closeForm();
-    const mine = cleanLog({
-        date: data.get('date'),
-        orders: [data.get('order0').trim(), data.get('order1').trim()],
-        stars: [Number(data.get('stars0')), Number(data.get('stars1'))],
-        note: data.get('note').trim(),
-        again: data.has('again'),
-        photos,
-      });
-    // Your partner may have filled in their half while this form was open. Keep both.
-    touch(page, { status: 'done', log: page.log ? mergeLogs(base, mine, page.log) : mine });
+    const mine = cleanVisit({
+      id: base?.id || newId(),
+      date: data.get('date'),
+      orders: [data.get('order0').trim(), data.get('order1').trim()],
+      note: data.get('note').trim(),
+      photos,
+      at: Date.now(),
+    });
+    const found = base && findVisit(shop, base.id);
+    // Your partner may have changed this visit while the form was open. Keep both.
+    if (found) Object.assign(found.visit, flip(mergeVisit(base, mine, inOurOrder(found)), swapped(found.book)));
+    else shop.visits.push(flip(mine, swapped(current().book)));
+    save();
     render();
-    if (book.pages.every((p) => p.status === 'done')) toast('That was the last page. You finished the whole book!');
+    if (!base && !average(records(current().book).get(shop.id))) toast('Saved. How many beans does it get?');
+  },
+  async 'add-form'(data) {
+    const { book } = current();
+    const { place } = extra;
+    if (!place) {
+      $('#problem').textContent = 'Show us where it is first.';
+      return $('#place-search')?.focus();
+    }
+    const shop = { id: newId(), name: data.get('name').trim(), lat: place.lat, lon: place.lon, street: place.street || '', city: place.city || '', dist: 0 };
+    if (!addShops(book, [shop], book.whole)) {
+      const known = book.shops.find((s) => samePlace(s, shop));
+      if (!known) return ($('#problem').textContent = 'This book is full. Start another one for this area.');
+      Object.assign(known, { out: false, at: Date.now() });
+      if (known.chain) book.skipChains = false;
+      toast('It was already in your book.');
+      shop.id = known.id;
+    }
+    Object.assign(extra, { place: null, name: '' });
+    ui.find = '';
+    save();
+    go(`#/book/${book.id}/${shop.id}`);
   },
 };
 
 async function buildBook(data) {
-  Object.assign(draft, { reach: Number(data.get('reach')), count: Number(data.get('count')), skipChains: data.has('skipChains') });
+  Object.assign(draft, { reach: Number(data.get('reach')), skipChains: data.has('skipChains'), label: data.get('label').trim() });
   const problem = $('#problem');
   const btn = $('#make');
   problem.textContent = '';
@@ -702,33 +878,35 @@ async function buildBook(data) {
     return $('#place-search')?.focus();
   }
   btn.disabled = true;
-  btn.textContent = `Finding coffee around ${draft.place.label}…`;
+  btn.textContent = 'Finding every coffee shop…';
   const again = () => {
     btn.disabled = false;
     btn.textContent = 'Make our book';
   };
-  let shops;
+  const { place, reach, skipChains } = draft;
+  let found;
   try {
-    shops = await findShops(draft.place, draft.reach);
+    found = await findShops(place, reach);
   } catch {
     again();
     problem.textContent = 'Couldn’t reach the shop search. Check your connection and try again in a minute.';
     return;
   }
-  const book = makeBook({ place: draft.place, radius: draft.reach, count: draft.count, skipChains: draft.skipChains, names: state.names, shops, books: live() });
-  if (book.pages.length < 3) {
+  const n = found.shops.filter((s) => !(skipChains && s.chain)).length;
+  if (!n) {
     again();
-    const n = book.pages.length;
-    const canGrow = draft.reach < REACH.at(-1).m;
-    problem.innerHTML = `${n ? `Only ${plural(n, 'shop')}` : 'No unused shops'} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : draft.skipChains ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
+    const canGrow = reach < REACH.at(-1).m;
+    problem.innerHTML = `${found.shops.length ? 'Only chains' : 'No coffee shops'} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : found.shops.length ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
     return;
   }
+  const book = makeBook({ label: draft.label || bookName(draft), place, radius: reach, skipChains, names: state.names, found: found.shops, whole: !found.partial, books: state.books });
   state.books.push(book);
   save();
   navigator.storage?.persist?.();
-  draft.place = null;
+  Object.assign(draft, { place: null, label: '' });
+  Object.assign(ui, { sort: 'near', find: '' });
   go(`#/book/${book.id}`);
-  if (book.pages.length < draft.count) toast(`We found ${plural(book.pages.length, 'shop')}, so this book has ${plural(book.pages.length, 'date')}.`);
+  if (n > BOOK_SIZE) toast(`We found ${n}, so this book has the closest ${BOOK_SIZE}. “Look for more shops” adds the next ones.`);
 }
 
 document.addEventListener('submit', (e) => {
@@ -741,16 +919,25 @@ document.addEventListener('submit', (e) => {
 let searchTimer;
 let searchTurn = 0;
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'find') {
+    ui.find = extra.name = e.target.value.trim(); // if it isn't here, it's the one to add
+    return redrawList();
+  }
+  if (e.target.id === 'book-name') draft.label = e.target.value;
+  if (e.target.id === 'shop-name') extra.name = e.target.value;
   if (e.target.id !== 'place-search') return;
+  lookFor(e.target.value.trim());
+});
+/** Suggests places as you type. */
+function lookFor(text) {
   clearTimeout(searchTimer);
-  const text = e.target.value.trim();
   const turn = ++searchTurn;
-  if (text.length < 3) return $('#found').replaceChildren();
+  if (text.length < 3) return $('#found')?.replaceChildren();
   searchTimer = setTimeout(async () => {
     let places = [];
-    let note = 'No places match that. Try adding the country or state.';
+    let note = asking() === draft ? 'No places match that. Try adding the country or state.' : 'No match. Try its street address, or use where you are if you’re there.';
     try {
-      places = await searchPlaces(text);
+      places = await searchPlaces(text, current().book);
     } catch {
       note = 'Place search isn’t answering. Try again in a moment.';
     }
@@ -760,7 +947,7 @@ document.addEventListener('input', (e) => {
       ? places.map((p) => `<li><button type="button" data-act="choose" data-place="${esc(JSON.stringify(p))}"><b>${esc(p.name)}</b> ${esc(p.detail)}</button></li>`).join('')
       : `<li class="small">${note}</li>`;
   }, 350);
-});
+}
 
 // Enter in the place search picks the first match instead of submitting the form.
 document.addEventListener('keydown', (e) => {
@@ -771,6 +958,12 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
+  if (e.target.name === 'reach') {
+    draft.reach = Number(e.target.value);
+    ui.map?.reach?.(draft.reach);
+    nameHint();
+  }
+  if (e.target.id === 'skip-chains') draft.skipChains = e.target.checked;
   if (e.target.id === 'photo' && file) ui.adding = addPhotos([...e.target.files]);
   if (e.target.id === 'restore' && file) {
     try {
@@ -785,8 +978,14 @@ document.addEventListener('change', async (e) => {
   }
 });
 
-addEventListener('hashchange', () => {
+addEventListener('hashchange', (e) => {
   closeForm();
+  // A search belongs to the book it was typed in.
+  const bookOf = (url) => url.split('#/book/')[1]?.split('/')[0];
+  if (bookOf(e.oldURL) !== bookOf(e.newURL)) {
+    Object.assign(ui, { find: '', all: '' });
+    Object.assign(extra, { place: null, name: '' });
+  }
   render();
 });
 // Keep two open tabs from overwriting each other.
@@ -799,20 +998,20 @@ addEventListener('storage', (e) => {
 // ---- Syncing ----
 
 function closeForm() {
-  ui.logging = '';
+  ui.editing = '';
   ui.base = null;
   ui.photos = [];
   ui.fresh.clear();
 }
 async function addPhotos(files) {
   await ui.adding; // one batch at a time
-  const form = ui.logging;
+  const form = ui.editing;
   const label = $('.shot.add .empty');
   if (label) label.textContent = 'Adding…';
   for (const f of files.slice(0, MAX_PHOTOS - ui.photos.length)) {
     try {
       const blob = await store.shrink(f);
-      if (ui.logging !== form) return; // the form was closed meanwhile
+      if (ui.editing !== form) return; // the form was closed meanwhile
       const id = newId();
       ui.fresh.set(id, blob);
       ui.photos.push(id);
@@ -830,11 +1029,10 @@ function drawPrints() {
 
 /** Redraw after a change from elsewhere, unless you're in the middle of something. */
 function refresh() {
-  const { kind, book, page } = current();
+  const { kind, sid } = current();
   const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
-  if (ui.logging || typing || $('#ask').open || ['new', 'pin', 'join'].includes(kind)) return;
-  if (page && ui.drawn === JSON.stringify([page, book.names])) return;
-  render({ keepScroll: true });
+  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join'].includes(kind) || sid === 'add') return;
+  if (ui.drawn !== snapshot()) render({ keepScroll: true });
 }
 
 const sync = makeSync({
@@ -902,13 +1100,6 @@ addEventListener('focus', runSync);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && runSync());
 setInterval(() => document.visibilityState === 'visible' && runSync(), 20000);
 
-async function start() {
-  render();
-  if (await store.upgradePhotos(state.books).catch(() => 0)) {
-    save();
-    refresh();
-  }
-  runSync();
-}
-start();
+render();
+runSync();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

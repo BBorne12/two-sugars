@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanBook, cleanLog, makeBook, mergeThree } from '../js/book.js';
+import { cleanBook, cleanVisit, makeBook } from '../js/book.js';
 import { makeSync } from '../js/sync.js';
 
-const shops = Array.from({ length: 30 }, (_, i) => ({ id: `n${i}`, name: `Shop ${i}`, lat: 39.7, lon: -104.9, street: '', city: '', hours: '', web: '', dist: 500, chain: false, skip: false, coffee: true }));
-const newBook = () => cleanBook(makeBook({ place: { label: 'Denver', lat: 39.7, lon: -104.9 }, radius: 8000, count: 6, skipChains: true, names: ['Ana', 'Bo'], shops, now: 1000 }));
+const shops = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, name: `Shop ${i}`, lat: 39.7 + i / 1000, lon: -104.9, dist: 111 * i }));
+const newBook = () => makeBook({ label: 'Denver', place: { lat: 39.7, lon: -104.9 }, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], found: shops, now: 1000 });
 const copy = (x) => structuredClone(x);
 // Postgres hands fields back in its own order, so the pretend account does too.
 const reorder = (v) => (Array.isArray(v) ? v.map(reorder) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().reverse().map((k) => [k, reorder(v[k])])) : v);
@@ -32,8 +32,15 @@ function device(cloud, start = {}) {
     meta: { load: () => copy(d.meta), save: (m) => (d.meta = copy(m)) },
     onChange: () => d.changes++, onStatus: (s) => (d.status = s),
   });
-  d.page = (i) => d.state.books[0].pages[i];
-  d.log = (i, at, fields) => Object.assign(d.page(i), { status: 'done', at, log: cleanLog({ date: '2026-01-02', again: true, ...d.page(i).log, ...fields }) });
+  d.shop = (i) => d.state.books[0].shops.find((x) => x.id === `n${i}`);
+  /** Rate a shop, or write about a visit there. */
+  d.rate = (i, at, beans) => Object.assign(d.shop(i), { beans, at });
+  d.visit = (i, at, fields, id = 'v1') => {
+    const s = d.shop(i);
+    const was = s.visits.find((v) => v.id === id);
+    s.visits = [...s.visits.filter((v) => v.id !== id), cleanVisit({ date: '2026-01-02', ...was, ...fields, id, at })];
+  };
+  d.read = (i, id = 'v1') => d.shop(i).visits.find((v) => v.id === id);
   return d;
 }
 async function pair() {
@@ -60,58 +67,85 @@ test('nothing is sent when nothing changed', async () => {
   assert.equal(b.changes, 1);
 });
 
-test('both people fill in the same date offline, and both halves survive', async () => {
+test('both people write about the same visit offline, and both halves survive', async () => {
   const { a, b } = await pair();
-  a.log(0, 2000, { stars: [4, 0], orders: ['Latte', ''], note: 'Rainy', photos: ['pa'] });
-  b.log(0, 3000, { stars: [0, 5], orders: ['', 'Mocha'], note: 'Great cake', photos: ['pb'] });
+  a.rate(0, 2000, [4, 0]);
+  a.visit(0, 2000, { orders: ['Latte', ''], note: 'Rainy', photos: ['pa'] });
+  b.rate(0, 3000, [0, 5]);
+  b.visit(0, 3000, { orders: ['', 'Mocha'], note: 'Great cake', photos: ['pb'] });
   await settle(a, b);
   for (const d of [a, b]) {
-    const { log } = d.page(0);
-    assert.deepEqual(log.stars, [4, 5]);
-    assert.deepEqual(log.orders, ['Latte', 'Mocha']);
-    assert.equal(log.note, 'Rainy\n\nGreat cake');
-    assert.deepEqual([...log.photos].sort(), ['pa', 'pb']);
+    assert.deepEqual(d.shop(0).beans, [4, 5]);
+    assert.deepEqual(d.read(0).orders, ['Latte', 'Mocha']);
+    assert.equal(d.read(0).note, 'Rainy\n\nGreat cake');
+    assert.deepEqual([...d.read(0).photos].sort(), ['pa', 'pb']);
   }
   assert.deepEqual(a.state, b.state);
 });
 
-test('erasing a note or photo sticks, and an old copy does not bring it back', async () => {
+test('erasing a note, photo or rating sticks, and an old copy does not bring it back', async () => {
   const { a, b } = await pair();
-  a.log(0, 2000, { note: 'Oops', photos: ['p1', 'p2'] });
+  a.rate(0, 2000, [3, 3]);
+  a.visit(0, 2000, { note: 'Oops', photos: ['p1', 'p2'] });
   await settle(a, b);
-  a.log(0, 3000, { note: '', photos: ['p2'] });
+  a.rate(0, 3000, [0, 3]);
+  a.visit(0, 3000, { note: '', photos: ['p2'] });
   await settle(b, a, b);
-  assert.equal(b.page(0).log.note, '');
-  assert.deepEqual(b.page(0).log.photos, ['p2']);
+  assert.deepEqual(b.shop(0).beans, [0, 3]);
+  assert.equal(b.read(0).note, '');
+  assert.deepEqual(b.read(0).photos, ['p2']);
 });
 
-test('different pages changed on two devices both arrive', async () => {
+test('a deleted visit stays deleted, unless the other person was still writing in it', async () => {
   const { a, b } = await pair();
-  Object.assign(a.page(1), { status: 'open', at: 2000 });
-  Object.assign(b.page(2), { status: 'open', at: 2000 });
+  a.visit(0, 2000, { note: 'one' }, 'v1');
+  a.visit(0, 2000, { note: 'two' }, 'v2');
   await settle(a, b);
-  for (const d of [a, b]) assert.deepEqual(d.state.books[0].pages.map((p) => p.status), ['sealed', 'open', 'open', 'sealed', 'sealed', 'sealed']);
+  a.shop(0).visits = [];
+  b.visit(0, 3000, { note: 'two, and more' }, 'v2');
+  await settle(a, b);
+  for (const d of [a, b]) assert.deepEqual(d.shop(0).visits.map((v) => v.note), ['two, and more']);
 });
 
-test('one swaps the shop while the other finishes the date: you keep the place you went', async () => {
+test('shops added on two devices both arrive, and one taken out stays out', async () => {
   const { a, b } = await pair();
-  Object.assign(a.page(0), { status: 'open', at: 1500 });
+  const add = (d, id) => (d.state.books[0] = cleanBook({ ...d.state.books[0], shops: [...d.state.books[0].shops, { ...shops[0], id, name: id }] }));
+  add(a, 'xa');
+  add(b, 'xb');
+  Object.assign(a.shop(2), { out: true, at: 2000 });
   await settle(a, b);
-  const went = b.page(0).shop.id;
-  const book = a.state.books[0];
-  book.gone.push(book.pages[0].shop.id);
-  Object.assign(a.page(0), { shop: book.spare.shift(), at: 9000 });
-  b.log(0, 5000, { stars: [3, 3] });
-  await settle(a, b);
-  assert.equal(a.page(0).shop.id, went);
-  assert.equal(a.page(0).status, 'done');
+  for (const d of [a, b]) {
+    assert.equal(d.state.books[0].shops.length, 8);
+    assert.equal(d.shop(2).out, true);
+  }
   assert.deepEqual(a.state, b.state);
+});
+
+test('a book from the scratch-off days is upgraded the same way everywhere, and only sent once it changes', async () => {
+  const cloud = account();
+  const page = (i) => ({ id: String(i + 1), shop: { ...shops[i], dist: 5 }, ch: 'order-for', flip: true, status: i ? 'open' : 'done', at: 100, log: i ? null : { date: '2026-01-02', orders: ['Latte', ''], stars: [4, 5], note: 'Hi', again: true, photos: [] } });
+  const old = { id: 'old1', label: 'Denver', lat: 39.7, lon: -104.9, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], cover: 'leaf', made: 1, deleted: 0, vetoes: ['', ''], gone: [], spare: [], pages: [0, 1, 2].map(page) };
+  cloud.rows.set('old1', { rev: 3, data: old });
+  const [a, b] = [device(cloud), device(cloud)];
+  // B is a phone that last synced with the old app: its saved copies are still in the old form.
+  b.meta = { base: { old1: { rev: 3, data: copy(old) } }, sent: [] };
+  b.state.books = [cleanBook(old)];
+  await settle(a, b);
+  assert.equal(cloud.writes, 0);
+  assert.deepEqual(a.state.books, b.state.books);
+  assert.equal(a.shop(0).visits[0].note, 'Hi');
+  a.rate(1, 5000, [5, 0]);
+  b.rate(2, 5000, [0, 5]);
+  await settle(a, b);
+  assert.deepEqual(a.state.books, b.state.books);
+  assert.deepEqual([b.shop(0).beans, b.shop(1).beans, b.shop(2).beans], [[4, 5], [5, 0], [0, 5]]);
+  assert.equal(cloud.rows.get('old1').data.pages, undefined);
 });
 
 test('a save that loses the race is merged and sent again', async () => {
   const { cloud, a, b } = await pair();
-  a.log(0, 2000, { note: 'from A' });
-  b.log(1, 2000, { note: 'from B' });
+  a.visit(0, 2000, { note: 'from A' });
+  b.visit(1, 2000, { note: 'from B' });
   let raced = false;
   cloud.before = async () => {
     if (raced) return;
@@ -121,39 +155,39 @@ test('a save that loses the race is merged and sent again', async () => {
   await a.sync.run();
   cloud.before = null;
   await settle(a, b);
-  assert.equal(b.page(0).log.note, 'from A');
-  assert.equal(a.page(1).log.note, 'from B');
+  assert.equal(b.read(0).note, 'from A');
+  assert.equal(a.read(1).note, 'from B');
 });
 
 test('something typed while a save is on its way is not lost', async () => {
   const { cloud, a, b } = await pair();
-  a.log(0, 2000, { note: 'first' });
-  cloud.before = async () => { cloud.before = null; a.log(0, 3000, { note: 'second' }); };
+  a.visit(0, 2000, { note: 'first' });
+  cloud.before = async () => { cloud.before = null; a.visit(0, 3000, { note: 'second' }); };
   await a.sync.run();
   assert.equal(await a.sync.pending(), true);
   await settle(a, b);
-  assert.equal(b.page(0).log.note, 'second');
+  assert.equal(b.read(0).note, 'second');
   assert.equal(await a.sync.pending(), false);
 });
 
 test('offline changes wait, then go up', async () => {
   const { cloud, a, b } = await pair();
   cloud.down = true;
-  a.log(0, 2000, { note: 'no signal', photos: ['p1'] });
+  a.visit(0, 2000, { note: 'no signal', photos: ['p1'] });
   a.photos.set('p1', 'abc');
   assert.equal(await a.sync.run(), false);
   assert.equal(a.status, 'offline');
   assert.equal(await a.sync.pending(), true);
   cloud.down = false;
   await settle(a, b);
-  assert.equal(b.page(0).log.note, 'no signal');
+  assert.equal(b.read(0).note, 'no signal');
   assert.equal(cloud.photos.get('p1'), 'abc');
   assert.equal(await a.sync.pending(), false);
 });
 
 test('a photo already in the account is not sent again', async () => {
   const { cloud, a, b } = await pair();
-  a.log(0, 2000, { photos: ['p1'] });
+  a.visit(0, 2000, { photos: ['p1'] });
   a.photos.set('p1', 'abc');
   await settle(a, b);
   b.photos.set('p1', 'abc'); // B looked at it, so B now holds a copy too
@@ -164,7 +198,7 @@ test('a photo already in the account is not sent again', async () => {
 
 test('if the database is ever emptied, a device fills it again', async () => {
   const { cloud, a, b } = await pair();
-  a.log(0, 2000, { note: 'Keep me', photos: ['p1'] });
+  a.visit(0, 2000, { note: 'Keep me', photos: ['p1'] });
   a.photos.set('p1', 'abc');
   await settle(a, b);
   cloud.rows.clear();
@@ -172,17 +206,17 @@ test('if the database is ever emptied, a device fills it again', async () => {
   await settle(b, a);
   assert.equal(cloud.rows.size, 2);
   assert.equal(cloud.photos.get('p1'), 'abc');
-  assert.equal(b.page(0).log.note, 'Keep me');
+  assert.equal(b.read(0).note, 'Keep me');
   assert.deepEqual(a.state, b.state);
 });
 
 test('a deleted book leaves every device but is kept, and can come back', async () => {
   const { cloud, a, b } = await pair();
-  b.log(0, 2000, { note: 'keep me' });
+  b.visit(0, 2000, { note: 'keep me' });
   a.state.books[0].deleted = 5000;
   await settle(a, b);
   assert.equal(b.state.books[0].deleted, 5000);
-  assert.equal([...cloud.rows.values()].find((r) => r.data.pages).data.pages[0].log.note, 'keep me');
+  assert.equal([...cloud.rows.values()].find((r) => r.data.shops).data.shops.find((x) => x.id === 'n0').visits[0].note, 'keep me');
   b.state.books[0].deleted = 0;
   await settle(b, a);
   assert.equal(a.state.books[0].deleted, 0);
@@ -210,7 +244,7 @@ test('renaming reaches the other device', async () => {
 test('random edits on three devices always end up identical', async () => {
   let seed = 7;
   const rng = (n) => (seed = (seed * 48271) % 2147483647) % n;
-  for (let round = 0; round < 40; round++) {
+  for (let round = 0; round < 60; round++) {
     const { cloud, a, b } = await pair();
     const c = device(cloud);
     await c.sync.run();
@@ -219,20 +253,18 @@ test('random edits on three devices always end up identical', async () => {
       const d = all[rng(3)];
       const i = rng(6);
       const at = 2000 + step;
-      const kind = rng(5);
-      if (kind === 0 && d.page(i).status === 'sealed') Object.assign(d.page(i), { status: 'open', at });
-      if (kind === 1) d.log(i, at, { note: `n${rng(4)}`, stars: [rng(6), rng(6)] });
-      if (kind === 2) d.log(i, at, { photos: [`p${rng(5)}`, `p${5 + rng(5)}`] });
+      const id = `v${rng(3)}`;
+      const kind = rng(7);
+      if (kind === 0) d.rate(i, at, [rng(6), rng(6)]);
+      if (kind === 1) d.visit(i, at, { note: `n${rng(4)}`, orders: [`o${rng(3)}`, ''] }, id);
+      if (kind === 2) d.visit(i, at, { photos: [`p${rng(5)}`, `p${5 + rng(5)}`] }, id);
       if (kind === 3) d.state.books[0].deleted = rng(2) * at;
-      if (kind === 4) await d.sync.run();
+      if (kind === 4) d.shop(i).visits = d.shop(i).visits.filter((v) => v.id !== id);
+      if (kind === 5) Object.assign(d.shop(i), { out: rng(2) === 1, at });
+      if (kind === 6) await d.sync.run();
     }
     for (let k = 0; k < 3; k++) await settle(...all);
     assert.deepEqual(b.state.books, a.state.books, `round ${round}`);
     assert.deepEqual(c.state.books, a.state.books, `round ${round}`);
   }
-});
-
-test('merging a book with itself changes nothing', () => {
-  const book = newBook();
-  assert.deepEqual(mergeThree(book, copy(book), copy(book)), book);
 });

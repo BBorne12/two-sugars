@@ -1,7 +1,7 @@
 {
   "name": "two-sugars",
-  "version": "1.0.0",
-  "description": "A scratch-off book of coffee dates for two, made from the coffee shops around you.",
+  "version": "2.0.0",
+  "description": "A book for two of the coffee shops around you.",
   "private": true,
   "type": "module",
   "scripts": {

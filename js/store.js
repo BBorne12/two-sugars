@@ -1,6 +1,6 @@
 // This device's copy of everything: books in localStorage, photos in IndexedDB. sync.js keeps it matched to the shared shelf.
 // Also turns a book into a link, and everything into a backup file.
-import { cleanBook, cleanLog, mergeBook, newId } from './book.js';
+import { cleanBook, forLink, mergeBooks, photosIn } from './book.js';
 
 const KEY = 'two-sugars';
 const META = 'two-sugars-sync';
@@ -71,31 +71,9 @@ async function photoStore(mode, run) {
 
 export const getPhoto = (key) => photoStore('readonly', (s) => s.get(key));
 export const putPhoto = (key, blob) => photoStore('readwrite', (s) => s.put(blob, key));
-const dropPhoto = (key) => photoStore('readwrite', (s) => s.delete(key));
-
-export const photosIn = (books) => books.flatMap((b) => b.pages.flatMap((p) => p.log?.photos || []));
 
 export const toBase64 = async (blob) => (await toDataUrl(blob)).split(',')[1];
 export const fromBase64 = (text) => new Blob([Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' });
-
-/** The first version of the app kept one photo per page, filed under the page. Give those their own ids. */
-export async function upgradePhotos(books) {
-  let moved = 0;
-  for (const b of books)
-    for (const p of b.pages) {
-      if (p.status !== 'done' || p.log.photos.length) continue;
-      const old = `${b.id}/${p.id}`;
-      const blob = await getPhoto(old).catch(() => null);
-      if (!blob) continue;
-      const id = newId();
-      await putPhoto(id, blob);
-      p.log = cleanLog({ ...p.log, photos: [id] });
-      p.at = Date.now();
-      await dropPhoto(old);
-      moved++;
-    }
-  return moved;
-}
 
 /** Shrink a camera photo so hundreds of them fit on the phone. */
 export async function shrink(file, max = 1400) {
@@ -122,7 +100,7 @@ const fromB64 = (t) => Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_
 const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 
 export async function packBook(book) {
-  const bytes = new TextEncoder().encode(JSON.stringify(book));
+  const bytes = new TextEncoder().encode(JSON.stringify(forLink(book)));
   if (!globalThis.CompressionStream) return `j${toB64(bytes)}`;
   return `z${toB64(await pipe(bytes, new CompressionStream('deflate-raw')))}`;
 }
@@ -139,8 +117,9 @@ export function addBook(state, book) {
   if (i < 0) state.books.push(book);
   else {
     const mine = state.books[i];
-    // Opening a link or backup brings a deleted book back.
-    state.books[i] = { ...mergeBook(mine, book), deleted: mine.deleted && book.deleted };
+    // Opening a link or backup brings a deleted book back. The book's own details stay as you have them.
+    const { label, lat, lon, radius, skipChains, names, cover, made, whole } = mine;
+    state.books[i] = cleanBook({ ...mergeBooks(null, mine, book), label, lat, lon, radius, skipChains, names, cover, made, whole, deleted: mine.deleted && book.deleted });
   }
   state.names ||= [...book.names];
   return i < 0;
@@ -175,12 +154,10 @@ export async function restore(state, file) {
   const books = data.books.map(cleanBook);
   if (!state.names && data.names?.length === 2) state.names = data.names.slice(0, 2).map((n) => String(n).slice(0, 40));
   for (const b of books) addBook(state, b);
+  const known = new Set(photosIn(books));
   for (const [key, url] of Object.entries(data.photos || {})) {
-    // Older backups file photos under the page; upgradePhotos() sorts those out.
-    const known = books.some((b) => b.pages.some((p) => p.log?.photos.includes(key) || `${b.id}/${p.id}` === key));
-    if (!known || !/^data:image\/jpeg;base64,/.test(url)) continue;
+    if (!known.has(key) || !/^data:image\/jpeg;base64,/.test(url)) continue;
     if (!(await getPhoto(key))) await putPhoto(key, await (await fetch(url)).blob());
   }
-  await upgradePhotos(state.books);
   return books.length;
 }
