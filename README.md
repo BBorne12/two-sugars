@@ -19,6 +19,11 @@ Two Scoops is the sister site, for ice cream shops. It's the same app, not a cop
 ## How it works
 
 - **Coffee shops** come from two free, open maps at once, because each knows places the other doesn't: [OpenStreetMap](https://www.openstreetmap.org/copyright), through Overpass, and [Overture Maps](https://overturemaps.org). No API key or account is needed. If one doesn't answer, the book says some shops may be missing and offers to look again.
+- **Only shops that seem to be open.** Both maps also list places that closed years ago, so a shop needs recent proof before it goes on your list. See "How we tell a shop is open" below.
+- **Books keep themselves up to date.** When you open a book that hasn't been checked for a month, it looks again: shops without proof leave the list, and new ones join. A shop you've visited, rated or added yourself always stays.
+- **You have the last word.** "Closed for good" takes a shop out of all your books on both sides, and "It's open" puts it back. The maps can't overrule either one. These marks stay on your own shelf, so other couples don't see them.
+- **Finding a shop that isn't listed.** "Find a shop" also looks through the shops that were left out or marked closed. If the shop isn't there either, add it by name with its address or your location. Once the maps have it, your entry picks up its hours and website, and it isn't listed twice.
+- **Small towns.** If none of the shops found can be confirmed, you can still make the book, with those shops in its left-out list to pick from.
 - **Your exact spot.** "Use where we are now" waits a few seconds for GPS to settle and shows how accurate it is. You can drag the pin if it's off.
 - **The closest 100 shops** go in a new book. "Look for more shops" adds the next ones, and you can add one yourself. Chains are left out unless you show them.
 - **Books can overlap.** A shop in two books shows the same beans and visits in both.
@@ -27,6 +32,16 @@ Two Scoops is the sister site, for ice cream shops. It's the same app, not a cop
 - **Both of you can write at once.** If you fill in the same visit on two devices, both halves are kept.
 - **Offline:** once opened, the app and your books work without a signal. Changes are sent when you're back online. Maps and making a new book need a connection.
 - **Books are never erased.** A deleted book can be brought back from the "Us" page, and the app has no permission to delete anything from the database.
+
+## How we tell a shop is open
+
+The rule is in `sift` in [`js/places.js`](js/places.js). A shop goes on the list if either map has recent proof, and neither says it closed:
+
+- **OpenStreetMap:** someone confirmed it in the last two years (`check_date`), or edited its listing. Edits don't count if the same person updated eight or more shops that day, because that's a tidy-up, not a visit.
+- **Overture Maps:** it's marked open, and it comes from Meta with a confidence of 0.95 or more, or from AllThePlaces. Overture's other sources, such as Foursquare and BrightQuery, often list long-gone shops as open, so they don't count. Overture's confidence is about whether a place exists, not whether it's still open.
+- **One shop per address,** unless there's solid proof of each, as in a food hall.
+
+The rest are kept in the book, off the list, so you can search for them. In December 2026 we tried this on central Denver, Austin and Des Moines with 16 shops that had been reported closed: 15 came off the list. Of 25 shops that guides described as open, 4 were left out too, so it's a trade-off. No free source gets this fully right, which is why every shop has a "Check on Google Maps" link.
 
 ## Inviting other couples
 

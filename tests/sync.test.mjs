@@ -4,7 +4,7 @@ import { cleanBook, cleanVisit, makeBook } from '../js/book.js';
 import { makeSync } from '../js/sync.js';
 
 const shops = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, name: `Shop ${i}`, lat: 39.7 + i / 1000, lon: -104.9, dist: 111 * i }));
-const newBook = () => makeBook({ label: 'Denver', place: { lat: 39.7, lon: -104.9 }, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], found: shops, now: 1000 });
+const newBook = () => makeBook({ label: 'Denver', place: { lat: 39.7, lon: -104.9 }, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], found: { shops, unsure: [], partial: false }, now: 1000 });
 const copy = (x) => structuredClone(x);
 // Postgres hands fields back in its own order, so the pretend account does too.
 const reorder = (v) => (Array.isArray(v) ? v.map(reorder) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().reverse().map((k) => [k, reorder(v[k])])) : v);
@@ -260,7 +260,7 @@ test('random edits on three devices always end up identical', async () => {
       if (kind === 2) d.visit(i, at, { photos: [`p${rng(5)}`, `p${5 + rng(5)}`] }, id);
       if (kind === 3) d.state.books[0].deleted = rng(2) * at;
       if (kind === 4) d.shop(i).visits = d.shop(i).visits.filter((v) => v.id !== id);
-      if (kind === 5) Object.assign(d.shop(i), { out: rng(2) === 1, at });
+      if (kind === 5) Object.assign(d.shop(i), [{ out: true, check: 'closed', at }, { out: false, check: 'open', at }, { out: true, check: 'unsure' }, { out: true, check: '', at }][rng(4)]);
       if (kind === 6) await d.sync.run();
     }
     for (let k = 0; k < 3; k++) await settle(...all);

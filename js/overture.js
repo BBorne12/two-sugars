@@ -207,10 +207,12 @@ export function squaresAround(center, radius, z) {
 /**
  * Places around a point, working outward. Stops early once `enough(places, meters)` says the part
  * searched so far will do, so a big city doesn't cost a phone hundreds of megabytes.
+ * `reached` is how far out it got, in meters.
  */
 export async function placesAround(center, radius, want, enough, most = 160) {
   const file = await latest();
-  const squares = squaresAround(center, radius, file.zoom).slice(0, most);
+  const all = squaresAround(center, radius, file.zoom);
+  const squares = all.slice(0, most);
   const found = [];
   for (let i = 0, size = 4; i < squares.length; i += size, size = i < 8 ? 4 : 8) {
     const batch = squares.slice(i, i + size);
@@ -219,7 +221,7 @@ export async function placesAround(center, radius, want, enough, most = 160) {
       return bytes ? readPlaces(bytes, file.zoom, x, y, want) : [];
     }));
     found.push(...got.flat());
-    if (squares[i + size] && enough(found, squares[i + size].from)) break;
+    if (squares[i + size] && enough(found, squares[i + size].from)) return { places: found, reached: squares[i + size].from };
   }
-  return found;
+  return { places: found, reached: all[most]?.from ?? radius };
 }

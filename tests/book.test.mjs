@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDEAS, MOODS, ideaFor } from '../js/ideas.js';
-import { COVER_IDS, addShops, average, cleanBook, forLink, gather, makeBook, mergeBooks, pickShops, tally } from '../js/book.js';
-import { SEARCH, combine, coreName, fromOverpass, fromOverture, metersBetween, samePlace } from '../js/places.js';
+import { COVER_IDS, addOwn, average, cleanBook, forLink, freshen, gather, makeBook, mergeBooks, pickShops, say, tally, whyHidden } from '../js/book.js';
+import { SEARCH, combine, coreName, doorway, dropBulk, firstAnswer, fromOverpass, fromOverture, metersBetween, samePlace, sift } from '../js/places.js';
 import { SIDES, sideOf } from '../js/sides.js';
 import { COVERS } from '../js/art.js';
 import { squaresAround, tileId } from '../js/overture.js';
@@ -12,9 +12,13 @@ const place = { lat: 39.7392, lon: -104.9903 };
 /** A shop `m` meters north of the middle. */
 const shop = (i, m = 100 * (i + 1), more = {}) => ({ id: `n${i}`, name: `Number ${i}`, lat: place.lat + m / 111195, lon: place.lon, street: '', city: '', hours: '', web: '', dist: m, chain: false, ...more });
 const shops = (n) => Array.from({ length: n }, (_, i) => shop(i));
-const make = (over = {}) => makeBook({ label: 'Denver', place, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], found: shops(20), now: 1000, ...over });
+/** What a search returns: shops with proof that they're open, and ones without. */
+const search = (list, unsure = [], more = {}) => ({ shops: list, unsure, partial: false, ...more, reached: typeof more.reached === 'object' ? more.reached : { both: more.reached ?? 8000, overture: more.reached ?? 8000 } });
+const make = ({ found = shops(20), unsure = [], partial = false, ...over } = {}) => makeBook({ label: 'Denver', place, radius: 8000, skipChains: true, names: ['Ana', 'Bo'], found: search(found, unsure, { partial }), now: 1000, ...over });
 const visit = (id, more = {}) => ({ id, date: '2027-01-02', orders: ['', ''], note: '', photos: [], at: 5, ...more });
 const names = (b) => b.shops.map((s) => s.name);
+const listed = (b) => b.shops.filter((s) => !s.out).map((s) => s.id);
+const find = (b, id) => b.shops.find((s) => s.id === id);
 
 test('ideas are complete, and each shop goes through all of them', () => {
   assert.equal(new Set(IDEAS.map((x) => x.title)).size, IDEAS.length);
@@ -75,14 +79,70 @@ test('chains come along marked, but only from the same area', () => {
   assert.equal(pickShops(found, { skipChains: false }).length, 100);
 });
 
-test('looking again adds only new shops', () => {
-  const b = make({ found: shops(5), whole: false });
-  assert.equal(addShops(b, [...shops(8), shop(3, 401, { id: 'other-map', name: 'The Number 3 Café' })]), 3);
-  assert.equal(b.shops.length, 8);
-  assert.equal(b.whole, true);
-  assert.equal(addShops(b, shops(8)), 0);
-  assert.equal(addShops(b, shops(300)), 50);
-  assert.equal(addShops(make({ found: shops(5), whole: false }), shops(300)), 100);
+test('looking again adds only new shops, and fills a book that has room', () => {
+  const b = make({ found: shops(5), partial: true });
+  assert.deepEqual([b.whole, b.checked], [false, 0]);
+  assert.deepEqual(freshen(b, search([...shops(8), shop(3, 401, { id: 'other-map', name: 'The Number 3 Café' })]), { now: 9 }), { added: 3, left: 0 });
+  assert.deepEqual([b.shops.length, b.whole, b.checked], [8, true, 9]);
+  assert.equal(freshen(b, search(shops(8))).added, 0);
+  assert.equal(freshen(b, search(shops(300), [], { reached: 30000 })).added, 92);
+  assert.equal(freshen(b, search(shops(300), [], { reached: 30000 })).added, 0, 'the monthly check doesn’t pile on more');
+  assert.equal(freshen(b, search(shops(300), [], { reached: 30000 }), { more: 50 }).added, 50);
+});
+
+test('shops with no recent proof leave the list, but can still be found', () => {
+  const b = make({ found: shops(6) });
+  b.shops[1].visits = [visit('a')];
+  say('open', b.shops[2], b, [b]);
+  const own = addOwn(b, shop(50, 350, { id: 'abc123def456', name: 'Our Find' }));
+  const been = (s) => s.visits.length > 0;
+  const found = search([shop(0), shop(9, 250)], [shop(3)]);
+  assert.deepEqual(freshen(b, { ...found, partial: true, reached: { both: 0, overture: 8000 } }, { been }), { added: 1, left: 0 }, 'OpenStreetMap may still vouch for these');
+  assert.equal(b.checked, 1000);
+  assert.deepEqual(freshen(b, search(found.shops, found.unsure, { reached: 550 }), { been }), { added: 0, left: 2 });
+  assert.deepEqual(listed(b), ['n0', 'n1', 'n9', 'n2', own.id, 'n5'], 'been there, vouched for, added by hand, or out past the search');
+  assert.deepEqual([find(b, 'n3').check, whyHidden(b, find(b, 'n3'), false), whyHidden(b, find(b, 'n3'), true)], ['unsure', 'unsure', '']);
+  const uuid = 'dfc996a6-b9ba-48ab-9f48-eeb8d3d9a495';
+  const other = make({ found: [shop(0), shop(1, 200, { id: uuid })] });
+  assert.equal(freshen(other, search([], [], { partial: true, reached: { both: 0, overture: 8000 } })).left, 1);
+  assert.deepEqual(listed(other), ['n0'], 'one only Overture knows needs only Overture');
+  freshen(b, search([shop(3)], [], { reached: 0 }));
+  assert.ok(listed(b).includes('n3'), 'proof brings it back');
+  assert.deepEqual(make({ found: shops(2), unsure: [shop(3), shop(4, 500, { chain: true })] }).shops.map((s) => [s.id, s.check, s.out]), [['n0', '', false], ['n1', '', false], ['n3', 'unsure', true]]);
+});
+
+test('closed for good means every book, new ones too, until you say it’s open', () => {
+  const [one, two, notForUs] = [make(), make({ side: 'scoops' }), make()];
+  find(notForUs, 'n4').out = true;
+  const books = [one, two, notForUs];
+  const mine = () => books.flatMap((b) => b.shops);
+  say('closed', find(one, 'n3'), one, books, 50);
+  assert.ok(books.every((b) => find(b, 'n3').check === 'closed' && !listed(b).includes('n3')));
+  const later = make({ mine: mine() });
+  assert.deepEqual([find(later, 'n3').check, listed(later).length], ['closed', 19]);
+  freshen(one, search(shops(20)));
+  assert.equal(listed(one).includes('n3'), false, 'the maps don’t overrule you');
+  say('open', find(two, 'n3'), two, books, 60);
+  assert.ok(books.every((b) => listed(b).includes('n3')));
+  freshen(one, search([]));
+  assert.ok(listed(one).includes('n3'), 'nor the other way around');
+  say('open', find(one, 'n4'), one, books);
+  assert.equal(listed(notForUs).includes('n4'), false, '“Not for us” is about that book');
+  assert.equal(addOwn(one, shop(70, 410, { id: 'abc123def456', name: 'Number 3' })).id, 'n3', 'adding one it has finds it');
+});
+
+test('a shop you added is tied to its listing once the maps have it', () => {
+  const b = make({ found: shops(3) });
+  const own = addOwn(b, { id: 'abc123def456', name: 'Fern Coffee', lat: place.lat, lon: place.lon, street: '', city: '' });
+  own.visits.push(visit('a'));
+  assert.deepEqual([own.check, own.out], ['open', false]);
+  const listing = shop(8, 40, { name: 'Fern Coffee Roasters', street: '12 Elm St', city: 'Denver, CO', hours: 'Mo-Fr 07:00-15:00', web: 'https://fern.example/' });
+  assert.equal(freshen(b, search([...shops(3), listing])).added, 0, 'it isn’t listed twice');
+  const now = find(b, 'abc123def456');
+  assert.deepEqual([now.name, now.street, now.city, now.hours, now.web, now.visits.length], ['Fern Coffee', '12 Elm St', 'Denver, CO', 'Mo-Fr 07:00-15:00', 'https://fern.example/', 1]);
+  const next = make({ found: [listing], mine: b.shops });
+  assert.deepEqual([next.shops[0].id, next.shops[0].name], ['abc123def456', 'Fern Coffee Roasters']);
+  assert.equal(gather([b, next], ['Ana', 'Bo']).size, 1, 'so its visits show in both books');
 });
 
 test('OpenStreetMap results are read correctly', () => {
@@ -101,7 +161,10 @@ test('Overture results are read correctly', () => {
   const read = (more = {}, kind = 'coffee_shop') => fromOverture({ ...place, kind, tags: { ...tags, ...more } }, place);
   assert.deepEqual([read().street, read().city, read().web, read().skip], ['203 W 1st St', 'Salida, CO', 'http://example.com/x', false]);
   assert.equal(read({ confidence: 0.2 }).skip, true);
-  assert.equal(read({ operating_status: 'permanently_closed' }).skip, true);
+  assert.deepEqual(['open', 'permanently_closed', 'temporarily_closed'].map((s) => read({ operating_status: s }).closed), [false, true, true]);
+  const from = (dataset, operating_status, confidence = 0.96) => read({ sources: JSON.stringify([{ dataset }]), operating_status, confidence });
+  assert.deepEqual([from('meta', 'open').proof, from('AllThePlaces', 'open', 0.8).proof, from('meta', 'open', 0.92).proof, from('meta').proof, from('Foursquare', 'open').proof, from('BrightQuery', 'open').proof], [2, 2, 0, 0, 0, 0]);
+  assert.deepEqual([from('meta').doubt, from('meta', 'open').doubt, from('Foursquare').doubt], [true, false, false]);
   assert.equal(read({ '@name': 'Best Coffee Machines', taxonomy: '{"hierarchy":["shopping"]}' }, 'appliance_store').skip, true);
   assert.equal(read({ addresses: 'broken' }).street, '');
 });
@@ -117,6 +180,40 @@ test('the same shop on both maps is listed once, with details from each', () => 
   assert.equal(samePlace(shop(1, 0, { name: 'Bunny and Clydes' }), shop(2, 20, { name: 'Bunny and Clyde’s Corner Cafe and Market' })), true);
   assert.equal(samePlace(shop(1, 0, { name: 'Jeremiah’s' }), shop(2, 290, { name: 'Jeremiahs On The Go' })), false);
   assert.equal(samePlace(shop(1, 0, { name: 'Starbucks', chain: true }), shop(2, 150, { name: 'Starbucks', chain: true })), false);
+});
+
+test('being on a map isn’t proof that a shop is open', () => {
+  const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+  const el = (timestamp, tags = {}, person = 1) => fromOverpass({ type: 'node', id: 9, ...place, timestamp, uid: person, tags: { name: 'X', ...tags } }, place);
+  assert.deepEqual([el(ago(30)).proof, el(ago(1000)).proof, el(ago(1000), { check_date: ago(90).slice(0, 10) }).proof, el(ago(30), { check_date: '2019-01-01' }).proof, el().proof], [1, 0, 2, 1, 0]);
+  const bulk = [...Array.from({ length: 7 }, () => el(ago(1), {}, 7)), el(ago(1), { check_date: ago(1) }, 7), el(ago(1), {}, 8)];
+  assert.deepEqual(dropBulk(bulk).map((s) => s.proof), [0, 0, 0, 0, 0, 0, 0, 2, 1]);
+  const is = (i, name, more) => shop(i, 100 + i, { name, ...more });
+  const split = (osm, overture) => Object.values(sift(osm, overture)).map((l) => l.map((s) => s.name));
+  assert.deepEqual(split([is(1, 'Fern', { proof: 1 }), is(2, 'Moss')], [is(3, 'Moss', { proof: 2 }), is(4, 'Old Mill')]), [['Fern', 'Moss'], ['Old Mill']]);
+  assert.deepEqual(split([is(1, 'Fern', { proof: 2 }), is(2, 'Moss', { proof: 1 })], [is(3, 'Fern', { closed: true }), is(4, 'Moss', { doubt: true })]), [[], ['Fern', 'Moss']], 'closed on one map is closed');
+});
+
+test('a server that fails or stays silent doesn’t hold up the search', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const asked = [];
+  const go = (act) => ((asked.length = 0), firstAnswer(['a', 'b'], (url) => (asked.push(url), act(url)), 20));
+  const fail = () => Promise.reject(new Error('busy'));
+  assert.equal(await go(async (url) => url), 'a');
+  assert.equal(await go((url) => (url === 'a' ? new Promise(() => {}) : asked.length < 3 ? fail() : Promise.resolve(url))), 'b');
+  assert.deepEqual(asked, ['a', 'b', 'b']);
+  await assert.rejects(go(fail), /busy/);
+  assert.deepEqual(asked, ['a', 'a', 'b', 'b']);
+});
+
+test('only one shop per address, unless there’s solid proof of both', () => {
+  for (const street of ['1553 N Platte Street, Suite 130', '1553 Platte St', '1553 Platte St #4', '1553 PLATTE ST. Ste 2']) assert.equal(doorway(street), '1553 platte', street);
+  assert.equal(doorway('Rua Augusta 12'), doorway('12 Rua Augusta'));
+  for (const street of ['', 'Platte Street', '1553']) assert.equal(doorway(street), '', street);
+  const at = (i, name, proof, street = '1553 Platte St') => shop(i, 100 + i, { name, proof, street });
+  const names = (list) => sift(list, []).shops.map((s) => s.name);
+  assert.deepEqual(names([at(1, 'Before', 1), at(2, 'Now', 2, '1553 Platte Street')]), ['Now']);
+  assert.deepEqual(names([at(1, 'Stall A', 2), at(2, 'Stall B', 2), at(3, 'Next Door', 1, '1555 Platte St')]), ['Stall A', 'Stall B', 'Next Door']);
 });
 
 test('map squares are numbered and searched outward from you', () => {
@@ -211,6 +308,43 @@ test('merging keeps what each of you wrote, whichever phone goes first', () => {
     assert.equal(m.shops[1].out, true);
   }
   assert.deepEqual(mergeBooks(base, structuredClone(base), structuredClone(base)), base);
+});
+
+test('closing a shop on one phone and anything on the other both survive', () => {
+  const base = make();
+  const [mine, theirs] = [structuredClone(base), structuredClone(base)];
+  say('closed', mine.shops[3], mine, [mine], 50);
+  Object.assign(theirs.shops[3], { beans: [0, 4], at: 60 });
+  Object.assign(theirs.shops[5], { check: 'unsure', out: true }); // the monthly check, on the other phone
+  theirs.checked = 2000;
+  say('open', mine.shops[5], mine, [mine], 50);
+  for (const m of [mergeBooks(base, structuredClone(mine), structuredClone(theirs)), mergeBooks(base, structuredClone(theirs), structuredClone(mine))]) {
+    assert.deepEqual([m.shops[3].check, m.shops[3].out, m.shops[3].beans], ['closed', true, [0, 4]]);
+    assert.deepEqual([m.shops[5].check, m.shops[5].out], ['open', false], 'you know better than the maps');
+    assert.equal(m.checked, 2000);
+  }
+});
+
+test('a phone on the older version doesn’t undo what’s closed or left out', () => {
+  const base = make({ unsure: [shop(40, 450)] });
+  say('closed', base.shops[2], base, [base]);
+  const mine = structuredClone(base);
+  const theirs = structuredClone(base);
+  for (const s of theirs.shops) s.check = '';
+  Object.assign(theirs, { checked: 0 });
+  Object.assign(theirs.shops[0], { beans: [3, 0], at: 70 });
+  const m = mergeBooks(base, mine, theirs);
+  assert.deepEqual([find(m, 'n2').check, find(m, 'n40').check, find(m, 'n0').beans, m.checked], ['closed', 'unsure', [3, 0], 1000]);
+});
+
+test('a shop you vouched for can still be not for you, one book at a time', () => {
+  const [here, there] = [make(), make()];
+  const mine = addOwn(here, { id: 'abc123', name: 'Corner Cup', lat: place.lat + 0.02, lon: place.lon, street: '', city: '' });
+  const twin = addOwn(there, { id: 'abc123', name: 'Corner Cup', lat: place.lat + 0.02, lon: place.lon, street: '', city: '' });
+  for (const s of [mine, twin]) s.out = true; // "Not for us", in each book
+  assert.deepEqual([whyHidden(here, mine, false), whyHidden(here, mine, true)], ['out', 'out']);
+  say('open', mine, here, [here, there]);
+  assert.deepEqual([whyHidden(here, mine, false), whyHidden(there, twin, false)], ['', 'out']);
 });
 
 test('bad data from a link is refused or made safe', () => {

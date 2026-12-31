@@ -3,13 +3,22 @@
 // A book is a place and the coffee shops, or ice cream shops, around it. Each shop carries what the two of
 // you recorded there: any number of visits, and `beans`, a 1 to 5 rating from each of you (shown as cones
 // in an ice cream book).
+//
+// Nothing is ever deleted from a book, so a shop that isn't on your list is still there to be found:
+//   out    it's off the list
+//   check  why, or who says so. 'closed': you marked it closed for good. 'unsure': the maps have no recent
+//          proof that it's open. 'open': you say it's open, so the maps can't take it off. '': the maps
+//          say it's open (or, if it's out, it just wasn't for you).
 import { metersBetween, samePlace } from './places.js';
 import { idFor, sideOf } from './sides.js';
 
 export const COVER_IDS = ['cherry', 'leaf', 'enamel', 'apricot', 'plum'];
 export const MAX_PHOTOS = 8;
 export const BOOK_SIZE = 100;
-const MOST_SHOPS = 400;
+const MOST_SHOPS = 500;
+const MOST_UNSURE = 100; // kept in the book so you can search them
+const CHECKS = ['closed', 'unsure', 'open'];
+const DETAILS = ['street', 'city', 'hours', 'web'];
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('');
 
@@ -18,11 +27,40 @@ export function pickShops(found, { skipChains = true, known = [], limit = BOOK_S
   const fresh = [...found].sort((a, b) => a.dist - b.dist).filter((s) => !known.some((k) => samePlace(k, s)));
   if (!skipChains) return fresh.slice(0, limit);
   const own = fresh.filter((s) => !s.chain).slice(0, limit);
-  const edge = own.length === limit ? own.at(-1).dist : Infinity;
+  const edge = own.length === limit ? (own.at(-1)?.dist ?? 0) : Infinity;
   return [...own, ...fresh.filter((s) => s.chain && s.dist <= edge).slice(0, limit / 2)];
 }
 
-export function makeBook({ label, place, radius, skipChains, names, found, whole = true, side = 'sugars', books = [], now = Date.now() }) {
+/**
+ * Shops from a search, with what your books already know. `mine` is every shop in them. A shop you have
+ * elsewhere keeps the id it has there, so its visits and ratings show in both, and one you marked closed
+ * for good stays closed.
+ */
+function settle(found, mine, check = '') {
+  const taken = new Set();
+  return found.map((s) => {
+    const twins = mine.filter((m) => samePlace(m, s) && !taken.has(m.id));
+    const twin = twins.find((m) => m.id === s.id) || twins[0];
+    const said = twins.find((m) => m.check === 'closed' || m.check === 'open')?.check || check;
+    if (twin) taken.add(twin.id);
+    return { ...s, id: twin?.id || s.id, check: said, out: said === 'closed' || said === 'unsure' };
+  });
+}
+
+/** What to put in a book from a search: the closest shops, and the ones to keep off the list but findable. */
+function take(known, { shops = [], unsure = [] }, { skipChains, limit, mine = [] }) {
+  const fresh = (list, check) => settle(list.filter((s) => !known.some((k) => samePlace(k, s))), mine, check);
+  const all = [...fresh(shops), ...fresh(unsure.filter((s) => !s.chain), 'unsure')].sort((a, b) => a.dist - b.dist);
+  const room = Math.max(0, MOST_UNSURE - known.filter((s) => s.check === 'unsure').length);
+  return [
+    ...pickShops(all.filter((s) => !s.out), { skipChains, limit }),
+    ...all.filter((s) => s.check === 'closed'),
+    ...all.filter((s) => s.check === 'unsure').slice(0, room),
+  ].slice(0, MOST_SHOPS - known.length);
+}
+
+/** `found` is what findShops returns. */
+export function makeBook({ label, place, radius, skipChains, names, found, side = 'sugars', books = [], mine = [], now = Date.now() }) {
   return cleanBook({
     id: idFor(side, newId()),
     label,
@@ -33,18 +71,69 @@ export function makeBook({ label, place, radius, skipChains, names, found, whole
     names,
     cover: COVER_IDS[books.filter((b) => sideOf(b) === side).length % COVER_IDS.length],
     made: now,
-    whole,
-    shops: pickShops(found, { skipChains }),
+    whole: !found.partial,
+    checked: found.partial ? 0 : now,
+    shops: take([], found, { skipChains, limit: BOOK_SIZE, mine }),
   });
 }
 
-/** Add shops from a new search. Returns how many of them you can see. */
-export function addShops(book, found, whole = true) {
-  const limit = book.whole ? BOOK_SIZE / 2 : BOOK_SIZE; // a book that's missing some gets filled in one go
-  const more = pickShops(found, { skipChains: book.skipChains, known: book.shops, limit }).slice(0, MOST_SHOPS - book.shops.length);
-  book.shops = cleanBook({ ...book, shops: [...book.shops, ...more] }).shops;
-  book.whole = whole;
-  return more.filter((s) => !(book.skipChains && s.chain)).length;
+// Shops from OpenStreetMap have ids like n123, and ones only Overture knows have 36 characters. The rest you added yourself.
+const onlyOverture = (s) => s.id.length === 36;
+const byHand = (s) => !onlyOverture(s) && !/^[nwr]\d+$/.test(s.id);
+
+/**
+ * Brings a book up to date with a new search. Shops with no recent proof leave the list, unless you've
+ * been there or you say they're open. Ones with proof come back, and new ones join. A shop you added
+ * yourself picks up its address, hours and website once the maps have it.
+ * If only Overture answered, shops that OpenStreetMap might vouch for are left for next time.
+ * `more` is how many to add even if the book is full enough. Returns what changed: { added, left }.
+ */
+export function freshen(book, found, { been = () => false, mine = [], more = 0, now = Date.now() } = {}) {
+  let left = 0;
+  const away = (s) => metersBetween(book, s);
+  for (const s of book.shops) {
+    const open = found.shops.find((f) => samePlace(f, s));
+    const listing = open || found.unsure.find((f) => samePlace(f, s));
+    if (listing) for (const k of DETAILS) s[k] ||= listing[k];
+    if (open && s.check === 'unsure') Object.assign(s, { check: '', out: false });
+    if (open || s.out || s.check === 'open' || byHand(s) || been(s) || away(s) >= found.reached[onlyOverture(s) ? 'overture' : 'both']) continue;
+    Object.assign(s, { check: 'unsure', out: true });
+    if (!(book.skipChains && s.chain)) left++;
+  }
+  const own = book.shops.filter((s) => !s.out && !s.chain);
+  const edge = Math.max(0, ...own.map(away)); // new shops this close belong in the book, however full it is
+  const inside = found.shops.filter((s) => !s.chain && s.dist <= edge && !book.shops.some((k) => samePlace(k, s))).length;
+  const fresh = take(book.shops, found, { skipChains: book.skipChains, limit: Math.max(0, more, BOOK_SIZE - own.length, inside), mine });
+  book.shops = cleanBook({ ...book, shops: [...book.shops, ...fresh] }).shops;
+  book.whole ||= !found.partial;
+  if (!found.partial) book.checked = now;
+  return { added: fresh.filter((s) => !s.out && !(book.skipChains && s.chain)).length, left };
+}
+
+/** Adds a shop because you say it's there. Returns the one in the book, or null if the book is full. */
+export function addOwn(book, shop, mine = []) {
+  const known = book.shops.find((s) => samePlace(s, shop));
+  if (known) return known;
+  if (book.shops.length >= MOST_SHOPS) return null;
+  const [mark] = settle([shop], mine);
+  book.shops = cleanBook({ ...book, shops: [...book.shops, { ...mark, check: 'open', out: false }] }).shops;
+  return book.shops.find((s) => s.id === mark.id);
+}
+
+/**
+ * You say a shop is 'closed' for good or 'open' after all, so it changes in every one of `books` that has
+ * it. "Open" leaves alone a shop you took out of another book because it wasn't for you.
+ */
+export function say(check, shop, book, books, now = Date.now()) {
+  const same = books.flatMap((b) => b.shops.filter((s) => samePlace(s, shop)).map((s) => ({ b, s })));
+  for (const { b, s } of same) if (check === 'closed' || b === book || ['closed', 'unsure'].includes(s.check)) Object.assign(s, { check, out: check === 'closed', at: now });
+}
+
+/** Why a shop isn't on the list: 'closed', 'unsure', 'out' or 'chain'. Blank if it is. Doubt alone doesn't hide a place you've been. */
+export function whyHidden(book, shop, been) {
+  if (shop.out && shop.check === 'unsure') return been ? '' : 'unsure';
+  if (shop.out) return shop.check === 'closed' ? 'closed' : 'out'; // open, but not for you, counts as 'out'
+  return book.skipChains && shop.chain && !been && shop.check !== 'open' ? 'chain' : '';
 }
 
 export const isWalk = (book) => book.radius <= 2000;
@@ -80,7 +169,8 @@ const cleanShop = (s) => ({
   hours: str(s?.hours, 200),
   web: link(s?.web),
   chain: s?.chain === true,
-  out: s?.out === true, // taken out of this book
+  out: s?.out === true,
+  check: CHECKS.includes(s?.check) ? s.check : '',
   beans: pair(s?.beans, bean),
   at: num(s?.at, 0, 1e14),
   visits: onePer(list(s?.visits).slice(0, 200).map(cleanVisit)).sort((a, b) => order(a.date, b.date) || order(a.id, b.id)),
@@ -115,6 +205,7 @@ export function cleanBook(raw) {
     made: num(raw.made, 0, 1e14),
     deleted: num(raw.deleted, 0, 1e14),
     whole: raw.whole === true, // false if the search that made it may have missed some shops
+    checked: num(raw.checked, 0, 1e14), // when we last made sure the shops are open
     shops: shops.sort((a, b) => away.get(a.id) - away.get(b.id) || order(a.id, b.id)),
   };
 }
@@ -163,14 +254,22 @@ const facts = ({ name, lat, lon, street, city, hours, web, chain }) => ({ name, 
 function mergeShop(base, mine, theirs) {
   const b = base || { ...cleanShop({}), ...facts(mine) };
   const newer = mine.at >= theirs.at ? mine : theirs;
+  const status = ({ out, check }) => ({ out, check }); // these two only make sense together
   return {
     id: mine.id,
     ...changed(facts(b), facts(mine), facts(theirs), facts(theirs)),
-    out: changed(b.out, mine.out, theirs.out, newer.out),
+    ...changed(status(b), status(mine), status(theirs), status(newer)),
     beans: [0, 1].map((i) => changed(b.beans[i], mine.beans[i], theirs.beans[i], newer.beans[i])),
     at: newer.at,
     visits: mergeVisits(b.visits, mine.visits, theirs.visits),
   };
+}
+
+/** A phone that still has an older version of the app open doesn't know about `check` and drops it. Put it back. */
+function withChecks(copy, base) {
+  if (copy.shops.some((s) => s.check) || !base.shops.some((s) => s.check)) return copy;
+  const before = new Map(base.shops.map((s) => [s.id, s]));
+  return { ...copy, shops: copy.shops.map((s) => (before.get(s.id)?.out === s.out ? { ...s, check: before.get(s.id).check } : s)) };
 }
 
 /**
@@ -179,6 +278,7 @@ function mergeShop(base, mine, theirs) {
  */
 export function mergeBooks(base, mine, theirs) {
   const b = base || { ...mine, shops: [] };
+  [mine, theirs] = [withChecks(mine, b), withChecks(theirs, b)];
   const [before, there] = [b, theirs].map((book) => new Map(book.shops.map((s) => [s.id, s])));
   const here = new Set(mine.shops.map((s) => s.id));
   const pick = (k, both = theirs[k]) => changed(b[k], mine[k], theirs[k], both);
@@ -189,6 +289,7 @@ export function mergeBooks(base, mine, theirs) {
     skipChains: pick('skipChains'),
     deleted: pick('deleted'),
     whole: pick('whole', true),
+    checked: Math.max(mine.checked, theirs.checked),
     // Shops are only ever added (or marked as taken out), so keep every one from both sides.
     shops: [
       ...mine.shops.map((s) => (there.has(s.id) ? mergeShop(before.get(s.id), s, there.get(s.id)) : s)),
@@ -249,8 +350,8 @@ export function tally(records) {
  * the book may be your home, so the copy uses the middle of its shops instead.
  */
 export function forLink(book) {
-  const shops = [...book.shops].filter((s) => !s.out && !(s.chain && book.skipChains)).sort((a, b) => tried(b) - tried(a)).slice(0, 40);
+  const shops = book.shops.filter((s) => !whyHidden(book, s, tried(s))).sort((a, b) => tried(b) - tried(a)).slice(0, 40);
   if (!shops.length) shops.push(book.shops[0]);
   const middle = (k) => +mean(shops.map((s) => s[k])).toFixed(3);
-  return cleanBook({ ...book, whole: false, lat: middle('lat'), lon: middle('lon'), shops });
+  return cleanBook({ ...book, whole: false, checked: 0, lat: middle('lat'), lon: middle('lon'), shops });
 }

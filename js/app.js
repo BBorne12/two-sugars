@@ -1,7 +1,7 @@
 import { SIDES, sideOf } from './sides.js';
 import { ideaFor } from './ideas.js';
-import { BOOK_SIZE, MAX_PHOTOS, addShops, average, cleanVisit, gather, isWalk, makeBook, mergeVisit, newId, photosIn, seats, tally, tried } from './book.js';
-import { findShops, metersBetween, samePlace, searchPlaces, townAt, whereAmI } from './places.js';
+import { BOOK_SIZE, MAX_PHOTOS, addOwn, average, cleanVisit, freshen, gather, isWalk, makeBook, mergeVisit, newId, photosIn, say, seats, tally, tried, whyHidden } from './book.js';
+import { findShops, metersBetween, searchPlaces, townAt, whereAmI } from './places.js';
 import * as store from './store.js';
 import * as cloud from './cloud.js';
 import { makeSync } from './sync.js';
@@ -16,6 +16,8 @@ const ui = {
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
   sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
   map: null, urls: [], drawn: '', status: '',
+  build: null, // makes the book from the last search
+  checking: '', checked: new Map(), // the book we're checking for closed shops, and when we last tried each one
   invite: null, link: null, couples: null, // the invite you opened; the one you made; who else has a shelf, or wants one
   asked: '', // where you asked for an invite to be sent
 };
@@ -30,6 +32,8 @@ const REACH = [
   { m: 24000, name: 'A longer drive', far: ['15 miles', '24 km'] },
 ];
 const FEW = 30; // shops shown before "Show all"
+const MONTH = 30 * 86400000; // how often a book is checked for shops that have closed, when you open it
+const SOON = 10 * 60000; // and how long to wait if a map didn't answer
 // What's been filled in so far on the two pages that ask for a place.
 const draft = { place: null, reach: 8000, skipChains: true, label: '' };
 const extra = { place: null, name: '' };
@@ -91,7 +95,12 @@ const people = (book) => (ours(book) ? state.names : book.names);
 const onSide = (side = ui.side) => live().filter((b) => sideOf(b) === side);
 const booksOf = (book) => (ours(book) ? onSide(sideOf(book)).filter(ours) : [book]);
 const records = (book) => (book && !ours(book) ? gather([book], book.names) : gather(onSide(book && sideOf(book)), state.names || []));
-const inView = (book, seen = records(book)) => book.shops.filter((s) => !s.out && (!(book.skipChains && s.chain) || tried(seen.get(s.id))));
+/** Why a shop is off the list, or blank if it's on it. */
+const hidden = (book, s, seen) => whyHidden(book, s, tried(seen.get(s.id)));
+const inView = (book, seen = records(book)) => book.shops.filter((s) => !hidden(book, s, seen));
+/** Your books on both sides, because a shop that closed is closed for coffee and ice cream alike. */
+const allOf = (book) => (ours(book) ? state.books.filter(ours) : [book]);
+const shopsOf = (books) => books.flatMap((b) => b.shops);
 /** Distances run from the middle of the book, or from you once you've asked for that. */
 const awayFrom = (book, s) => metersBetween(ui.sort === 'here' && ui.here ? ui.here : book, s);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -266,20 +275,27 @@ function bookView(book) {
   const shops = inView(book, seen);
   const n = shops.filter((s) => tried(seen.get(s.id))).length;
   const chains = book.shops.filter((s) => s.chain && !s.out);
-  const out = book.shops.filter((s) => s.out);
+  const off = (why) => book.shops.filter((s) => hidden(book, s, seen) === why);
+  const [closed, out, unsure] = [off('closed'), off('out'), off('unsure').filter((s) => !(book.skipChains && s.chain))];
+  const offList = (list, put = 'It’s open') => `<ul class="trash">${list.map((s) => `<li><a href="#/book/${book.id}/${s.id}"><b>${esc(s.name)}</b>${esc(s.street)}</a><button class="quiet" data-act="put-back" data-id="${s.id}">${put}</button></li>`).join('')}</ul>`;
   const reach = REACH.find((r) => r.m === book.radius);
   const chip = (by, text) => `<button class="chip" data-act="sort" data-by="${by}" aria-pressed="${ui.sort === by}">${text}</button>`;
   return `<section class="bookband" style="--bg:${c.bg};--on:${c.ink}">
       <div class="wrap">
         <div><h1 tabindex="-1">${esc(book.label)}</h1>
-          <p>${plural(shops.length, words().shop)}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${ours(book) ? 'You’ve' : 'They’ve'} tried ${n}.` : 'Go wherever looks good.'}</p>
+          <p>${shops.length ? plural(shops.length, words().shop) : `No ${words().shop}s on your list yet`}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${ours(book) ? 'You’ve' : 'They’ve'} tried ${n}.` : shops.length ? 'Go wherever looks good.' : ''}</p>
           <div class="row"><button data-act="share" class="ghost">Share this book</button><button data-act="rename" class="ghost">Rename</button></div>
         </div>
         <div class="band-art">${coverArt(book.cover, sideOf(book))}</div>
       </div>
     </section>
     <section class="wrap">
-      ${book.whole ? '' : '<div class="notice"><p><b>Some shops may be missing.</b> Look again to fill in the rest of the area.</p><button data-act="more-shops">Look again</button></div>'}
+      ${
+        ui.checking === book.id
+          ? '<div class="notice" role="status"><p><b>Checking which shops are still open.</b> The list may change in a moment.</p></div>'
+          : !book.whole ? '<div class="notice"><p><b>Some shops may be missing.</b> Look again to fill in the rest of the area.</p><button data-act="more-shops">Look again</button></div>'
+          : !book.checked ? '<div class="notice"><p><b>Some of these may have closed.</b> One of the maps we check isn’t answering right now. We’ll try again later.</p><button class="quiet" data-act="more-shops">Try now</button></div>' : ''
+      }
       <div id="book-map" class="map tall"></div>
       <div class="tools">
         <label for="find" class="find">${icon('search')}<span class="sr">Find a shop in this book</span><input id="find" type="search" autocomplete="off" placeholder="Find a shop" value="${esc(ui.find)}"></label>
@@ -288,28 +304,49 @@ function bookView(book) {
       <ol class="shops" id="shops">${shopRows(book, seen)}</ol>
       <div class="extras">
         <h2>Not seeing one you know?</h2>
+        <p>Type its name in “Find a shop” above. That also looks through the shops we left out and any you marked closed.</p>
         <div class="row"><button class="quiet" data-act="more-shops">Look for more shops</button><a class="btn quiet" href="#/book/${book.id}/add">Add one yourself</a>${chains.length ? `<button class="quiet" data-act="chains">${book.skipChains ? `Show ${plural(chains.length, 'chain shop')}` : 'Hide the chains'}</button>` : ''}</div>
-        ${out.length ? `<h2>Taken out of this book</h2><ul class="trash">${out.map((s) => `<li><span><b>${esc(s.name)}</b>${esc(s.street)}</span><button class="quiet" data-act="put-back" data-id="${s.id}">Put back</button></li>`).join('')}</ul>` : ''}
+        ${unsure.length ? `<details${shops.length ? '' : ' open'}><summary>${plural(unsure.length, 'shop')} we left out</summary><p>We couldn’t find recent proof that these are open. If you know one is, put it on your list.</p>${offList(unsure)}</details>` : ''}
+        ${closed.length ? `<h2>Closed for good</h2>${offList(closed)}` : ''}
+        ${out.length ? `<h2>Taken out of this book</h2>${offList(out, 'Put back')}` : ''}
         <p class="end"><button class="textbtn" data-act="delete-book">Delete this book</button></p>
       </div>
     </section>`;
 }
 
+const looking = () => plain(ui.find).split(/\s+/).filter(Boolean);
+const matches = (s, words) => words.every((w) => plain(`${s.name} ${s.street}`).includes(w));
 /** The shops to list, in the order you asked for. Numbers match the pins on the map. */
 function listed(book, seen) {
-  const words = plain(ui.find).split(/\s+/).filter(Boolean);
+  const words = looking();
   const list = inView(book, seen)
-    .filter((s) => words.every((w) => plain(`${s.name} ${s.street}`).includes(w)))
+    .filter((s) => matches(s, words))
     .map((s) => ({ shop: s, record: seen.get(s.id), away: awayFrom(book, s) }))
     .sort((a, b) => (ui.sort === 'beans' ? average(b.record) - average(a.record) || tried(b.record) - tried(a.record) : 0) || a.away - b.away);
   return { total: list.length, rows: ui.all === book.id || words.length ? list : list.slice(0, FEW) };
 }
 const plain = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}|['’]/gu, '');
 
+const WHY = {
+  closed: 'You marked it closed for good',
+  unsure: 'Left out, because we couldn’t confirm it’s open',
+  out: 'You took it out of this book',
+  chain: 'A chain, and chains are hidden in this book',
+};
+/** While you search: shops that match but aren't on your list, then a way to add one we've never heard of. */
+function otherRows(book, seen, any) {
+  const words = looking();
+  if (!words.length) return '';
+  const off = book.shops.map((s) => ({ s, why: hidden(book, s, seen), away: awayFrom(book, s) })).filter((x) => x.why && matches(x.s, words)).sort((a, b) => a.away - b.away).slice(0, FEW);
+  return `${off.length ? '<li class="none"><h2>Not on your list</h2></li>' : ''}${off
+    .map(({ s, why, away }) => `<li><a class="shop off" href="#/book/${book.id}/${s.id}"><span class="what"><b>${esc(s.name)}</b><span>${[distance(away), esc(s.street)].filter(Boolean).join(', ')}</span><span class="why">${WHY[why]}</span></span></a></li>`)
+    .join('')}
+    <li class="none"><p>${any || off.length ? 'Not the one you mean?' : `No “${esc(ui.find)}” in this book. It may be new, or missing from the maps we use.`}</p><a class="btn quiet" href="#/book/${book.id}/add">Add “${esc(ui.find)}”</a></li>`;
+}
+
 function shopRows(book, seen) {
   const { total, rows } = listed(book, seen);
-  if (!rows.length)
-    return `<li class="none"><p>${ui.find ? `No “${esc(ui.find)}” in this book.` : 'Nothing to show here yet.'}</p>${ui.find ? `<a class="btn quiet" href="#/book/${book.id}/add">Add it yourself</a>` : ''}</li>`;
+  if (!rows.length && !ui.find) return `<li class="none"><p>${book.shops.some((s) => hidden(book, s, seen) === 'unsure') ? 'We couldn’t confirm that any shops here are open. The ones we left out are below.' : 'Nothing to show here yet.'}</p></li>`;
   return `${rows
     .map(({ shop: s, record, away }, i) => {
       const score = average(record);
@@ -318,7 +355,7 @@ function shopRows(book, seen) {
         <span class="what"><b>${esc(s.name)}</b><span>${[distance(away), esc(s.street)].filter(Boolean).join(', ')}</span></span>
         ${tried(record) ? `<span class="score">${score ? marks(score, `${score.toFixed(1)} out of 5 ${words().mark}s`) : ''}${been ? `<span>${plural(been, 'visit')}</span>` : ''}</span>` : ''}</a></li>`;
     })
-    .join('')}${rows.length < total ? `<li class="none"><button class="quiet" data-act="show-all">Show all ${total}</button></li>` : ''}`;
+    .join('')}${rows.length < total ? `<li class="none"><button class="quiet" data-act="show-all">Show all ${total}</button></li>` : ''}${otherRows(book, seen, rows.length)}`;
 }
 
 function addView(book) {
@@ -335,11 +372,18 @@ function addView(book) {
 const thumbArt = (i) =>
   `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="var(--main)"/>${dish(ui.side, i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 0 : 1, turn: 30 + i * 47 })}</svg>`;
 
+const OFF = {
+  closed: ['<b>You marked this closed for good.</b> If that was a mistake, or it has opened again, put it back on your list.', 'It’s open'],
+  unsure: ['<b>We couldn’t confirm this one is open,</b> so it isn’t on your list. Check on Google Maps, and add it if it’s there.', 'It’s open'],
+  out: ['<b>You took this out of the book.</b>', 'Put it back'],
+  chain: ['<b>Chains are hidden in this book.</b> You can still have this one on your list.', 'Show this one'],
+};
 function shopView(book, shop) {
   const c = COVERS[sideOf(book)][book.cover];
   const record = records(book).get(shop.id) || { beans: [0, 0], visits: [] };
   const names = people(book);
   const whose = ours(book) ? 'Our' : 'Their';
+  const why = whyHidden(book, shop, tried(record));
   const idea = ideaFor(shop.id, names, ui.ideas[shop.id], ui.side);
   const go = directions(book, shop);
   const hours = niceHours(shop.hours);
@@ -353,15 +397,18 @@ function shopView(book, shop) {
     <p class="addr">${[shop.street, shop.city].filter(Boolean).map((x) => `${esc(x)}<br>`).join('')}${distance(awayFrom(book, shop))} ${fromHere ? 'from where you are now' : 'from the middle of this book'}</p>
     ${hours ? `<p class="hours"><b>Listed hours</b>${hours}</p>` : ''}
     ${onApple ? '<p class="with">Directions with</p>' : ''}<div class="row"><a class="btn big" href="${esc(go.google)}" target="_blank" rel="noopener">${icon('route')}${onApple ? 'Google Maps' : 'Directions'}</a>${onApple ? `<a class="btn big" href="${esc(go.apple)}" target="_blank" rel="noopener">${icon('route')}Apple Maps</a>` : ''}</div>
-    <div class="row links"><a href="${esc(lookUp(book, shop))}" target="_blank" rel="noopener">Photos and reviews</a>${shop.web ? `<a href="${esc(shop.web)}" target="_blank" rel="noopener">Website</a>` : ''}</div>
+    <div class="row links"><a href="${esc(lookUp(book, shop))}" target="_blank" rel="noopener">Check on Google Maps</a>${shop.web ? `<a href="${esc(shop.web)}" target="_blank" rel="noopener">Website</a>` : ''}</div>
     ${rating}`;
   const right = `<div class="visits-top"><h2>${whose} visits</h2><button data-act="visit">Add a visit</button></div>
     ${record.visits.length ? record.visits.map((v, i) => visitCard(v, i, names)).join('') : '<p class="small">Nothing here yet. After you’ve been, add what you had, what you loved and a photo or two.</p>'}
     <div class="idea"><p class="tag">${icon(idea.mood)}If you feel like it</p><h2>${esc(idea.title)}</h2><p>${esc(idea.text)}</p>${idea.bring ? `<p class="bring">${icon('bag')}Bring ${esc(idea.bring)}</p>` : ''}
       <button class="textbtn" data-act="next-idea">Another idea</button></div>
-    <p class="end"><button class="textbtn" data-act="take-out">Closed, or not for us? Take it out of this book</button></p>`;
+    ${why ? '' : `<div class="leave"><h2>Not worth another trip?</h2><div class="row"><button class="quiet" data-act="closed">Closed for good</button><button class="quiet" data-act="take-out">Not for us</button></div>
+      <p class="small">“Closed for good” takes it off the list in all your books. “Not for us” takes it out of this one.</p></div>`}`;
+  const notice = why && `<div class="notice"><p>${OFF[why][0]}</p><button data-act="put-back" data-id="${shop.id}">${OFF[why][1]}</button></div>`;
   const editing = ui.editing.startsWith(`${book.id}/${shop.id}/`);
   return `<section class="wrap"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a></p>
+    ${notice}
     <div class="spread" style="--bg:${c.bg}">${editing ? visitForm(shop, names) : `<div class="side">${left}</div><div class="side">${right}</div>`}</div></section>`;
 }
 
@@ -572,6 +619,7 @@ async function render({ keepScroll = false } = {}) {
   showPhotos();
   drawMap();
   if ($('#couples')) loadCouples();
+  if (book && !sid) checkUp(book);
   if (sid === 'add' && !extra.place) lookFor(extra.name);
 }
 
@@ -680,21 +728,49 @@ async function send(title, url, copied) {
 const share = async (book) =>
   send(`Our ${book.label} ${words().book}`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, `Link copied. It carries the shops, your ${words().mark}s and your notes, but not your photos.`);
 
+/** Search a book's area again: drop shops that seem to have closed, add new ones. Returns what changed, or null if the book is gone. */
+async function searchAgain({ id, lat, lon, radius }, more) {
+  const found = await findShops({ lat, lon }, radius, sideOf({ id }));
+  const book = live().find((b) => b.id === id); // it may have changed while we looked
+  if (!book) return null;
+  const seen = records(book);
+  const n = freshen(book, found, { been: (s) => tried(seen.get(s.id)), mine: shopsOf(allOf(book)), more });
+  ui.checked.set(id, Date.now());
+  save();
+  return { ...n, partial: found.partial };
+}
+const changes = ({ added, left }) => [added && `Added ${plural(added, 'shop')}.`, left && `Left out ${left} we couldn’t confirm ${left === 1 ? 'is' : 'are'} open.`].filter(Boolean).join(' ');
+/** Redraw a book if it's still open, without losing your place in the search box. */
+function redrawBook(id) {
+  if (current().book?.id !== id || current().sid) return;
+  const typing = document.activeElement?.id === 'find';
+  render({ keepScroll: true });
+  if (typing) $('#find').focus({ preventScroll: true });
+}
+
 async function moreShops(btn) {
-  const { id, lat, lon, radius } = current().book;
+  const { book } = current();
   btn.disabled = true;
   btn.textContent = 'Looking…';
   try {
-    const { shops, partial } = await findShops({ lat, lon }, radius, sideOf({ id }));
-    const book = live().find((b) => b.id === id); // it may have changed while we looked
-    if (!book) return;
-    const n = addShops(book, shops, !partial);
-    save();
-    toast(n ? `Added ${plural(n, 'shop')}.` : partial ? 'Nothing new yet, but one of our two maps didn’t answer. Try again later.' : 'Nothing new. This book has every shop we could find.');
+    const n = await searchAgain(book, BOOK_SIZE / 2);
+    if (n) toast(changes(n) || (n.partial ? 'Nothing new yet, but one of our two maps didn’t answer. Try again later.' : 'Nothing new. This book has every shop we could confirm is open.'));
   } catch {
     toast('Couldn’t reach the shop search. Check your connection and try again in a minute.');
   }
-  if (current().book?.id === id && !current().sid) render({ keepScroll: true });
+  redrawBook(book.id);
+}
+
+/** Shops close, so once a month a book you open is checked again in the background. */
+async function checkUp(book) {
+  if (ui.checking || Date.now() - (ui.checked.get(book.id) || 0) < SOON || !ours(book) || !navigator.onLine || Date.now() - book.checked < MONTH) return;
+  ui.checking = book.id;
+  ui.checked.set(book.id, Date.now());
+  redrawBook(book.id);
+  const n = await searchAgain(book, 0).catch(() => null); // no signal, or the maps are busy: try again later
+  ui.checking = '';
+  redrawBook(book.id);
+  if (n && changes(n) && current().book?.id === book.id) toast(`We checked for closed shops. ${changes(n)}`);
 }
 
 /** Every copy of a shop in the same people's books, so a rating given in one shows in all of them. */
@@ -740,6 +816,7 @@ const actions = {
     ui.map?.reach?.(draft.reach);
     $('#book-form').requestSubmit();
   },
+  anyway: () => ui.build(),
   async sort(btn) {
     const { by } = btn.dataset;
     if (by === 'here') {
@@ -793,6 +870,13 @@ const actions = {
     save();
     go(`#/book/${btn.dataset.id}`);
   },
+  closed() {
+    const { book, shop } = current();
+    say('closed', shop, book, allOf(book));
+    save();
+    go(`#/book/${book.id}`);
+    toast(`${shop.name} is marked closed for good. If that changes, search for it in this book.`);
+  },
   'take-out'() {
     const { book, shop } = current();
     Object.assign(shop, { out: true, at: Date.now() });
@@ -801,9 +885,13 @@ const actions = {
     toast(`${shop.name} is out of this book. You can put it back at the bottom of the list.`);
   },
   'put-back'(btn) {
-    Object.assign(current().book.shops.find((s) => s.id === btn.dataset.id), { out: false, at: Date.now() });
+    const { book } = current();
+    const shop = book.shops.find((s) => s.id === btn.dataset.id);
+    if (shop.out && !shop.check) Object.assign(shop, { out: false, at: Date.now() });
+    if (hidden(book, shop, records(book))) say('open', shop, book, allOf(book));
     save();
     render({ keepScroll: true });
+    toast(`${shop.name} is on your list.`);
   },
   'next-idea'() {
     const { shop } = current();
@@ -1010,15 +1098,11 @@ const forms = {
       $('#problem').textContent = 'Show us where it is first.';
       return $('#place-search')?.focus();
     }
-    const shop = { id: newId(), name: data.get('name').trim(), lat: place.lat, lon: place.lon, street: place.street || '', city: place.city || '', dist: 0 };
-    if (!addShops(book, [shop], book.whole)) {
-      const known = book.shops.find((s) => samePlace(s, shop));
-      if (!known) return ($('#problem').textContent = 'This book is full. Start another one for this area.');
-      Object.assign(known, { out: false, at: Date.now() });
-      if (known.chain) book.skipChains = false;
-      toast('It was already in your book.');
-      shop.id = known.id;
-    }
+    const known = new Set(book.shops.map((s) => s.id));
+    const shop = addOwn(book, { id: newId(), name: data.get('name').trim(), lat: place.lat, lon: place.lon, street: place.street || '', city: place.city || '' }, shopsOf(allOf(book)));
+    if (!shop) return ($('#problem').textContent = 'This book is full. Start another one for this area.');
+    if (known.has(shop.id)) toast(hidden(book, shop, records(book)) ? 'We had it, but not on your list. Now it is.' : 'It was already in your book.');
+    say('open', shop, book, allOf(book));
     Object.assign(extra, { place: null, name: '' });
     ui.find = '';
     save();
@@ -1052,14 +1136,21 @@ async function buildBook(data) {
     return;
   }
   const n = found.shops.filter((s) => !(skipChains && s.chain)).length;
-  if (!n) {
-    again();
-    const canGrow = reach < REACH.at(-1).m;
-    problem.innerHTML = `${found.shops.length ? 'Only chains' : `No ${SIDES[side].shop}s`} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : found.shops.length ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
-    return;
-  }
-  const book = makeBook({ label: draft.label || bookName(draft), place, radius: reach, skipChains, names: state.names, found: found.shops, whole: !found.partial, side, books: state.books });
+  ui.build = () => openNew({ place, reach, skipChains, side, found, n });
+  if (n) return ui.build();
+  again();
+  const canGrow = reach < REACH.at(-1).m;
+  const maybe = found.unsure.filter((s) => !s.chain).length;
+  const why = found.partial ? 'One of our two maps didn’t answer, and the other one didn’t have enough. Try again in a minute.' : `${found.shops.length ? 'Only chains' : `No ${SIDES[side].shop}s we could confirm are open`} turned up in that range.`;
+  const next = canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : found.partial ? '' : found.shops.length ? 'Try including the chains.' : 'Try a bigger town nearby.';
+  problem.innerHTML = `${why} ${next}${maybe ? ` <button type="button" class="textbtn" data-act="anyway">Make it with ${maybe === 1 ? 'the one' : `the ${maybe}`} we couldn’t confirm</button>` : ''}`;
+}
+
+/** Makes a book from what a search found, and opens it. */
+function openNew({ place, reach, skipChains, side, found, n }) {
+  const book = makeBook({ label: draft.label || bookName(draft), place, radius: reach, skipChains, names: state.names, found, side, books: state.books, mine: shopsOf(state.books.filter(ours)) });
   state.books.push(book);
+  ui.checked.set(book.id, Date.now());
   save();
   navigator.storage?.persist?.();
   Object.assign(draft, { place: null, label: '' });

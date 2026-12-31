@@ -1,5 +1,5 @@
 // Lets the app open without a signal. Always prefers the newest version when online.
-const CACHE = 'two-sugars-7';
+const CACHE = 'two-sugars-8';
 const FILES = ['./', 'css/style.css', 'js/app.js', 'js/art.js', 'js/book.js', 'js/cloud.js', 'js/config.js', 'js/ideas.js', 'js/map.js', 'js/overture.js', 'js/places.js', 'js/sides.js', 'js/store.js', 'js/sync.js', 'manifest.webmanifest', 'icons/icon.svg'];
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 

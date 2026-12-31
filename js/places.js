@@ -1,15 +1,17 @@
 // Finds coffee shops, ice cream shops and place names, with free services that need no key.
 // Shops come from two open maps at once, because each knows places the other doesn't:
 // OpenStreetMap (through Overpass) and Overture Maps. Place names come from Photon.
+//
+// Both maps also list plenty of places that closed years ago, so being listed isn't enough. A shop needs
+// recent proof that it's open (see `proof` below). The rest come back separately, as `unsure`.
 import { placesAround } from './overture.js';
 
-const OVERPASS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-];
+// The only two servers that cover the whole world and are open to an app like this one without a key.
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 const PHOTON = 'https://photon.komoot.io';
 const PLENTY = 150; // more than a book holds, so the closest ones are never cut off
+const RECENT = 2 * 365 * 86400000; // how long a sighting on the map counts as proof
+const BULK = 8; // this many shops updated by one person in a day was a tidy-up at a desk, not visits
 
 const NOT_COFFEE = /(?<!\p{L})(milk tea|hookah|shisha|vape|internet caf[eé]|cyber ?caf[eé]|smoothies?|juice|frozen yogurt|ice cream|gelato|cafeteria|canteen)(?!\p{L})/iu;
 const BOBA = /boba|bubble ?tea/i; // even when it sells coffee too
@@ -67,6 +69,7 @@ const httpUrl = (u) => {
   }
 };
 const join = (parts, by = ' ') => parts.filter(Boolean).join(by);
+const recent = (date) => Date.now() - Date.parse(date) < RECENT;
 const isChain = (name, look) => look.chains.test(name.replaceAll('’', "'"));
 
 // ---- OpenStreetMap ----
@@ -89,6 +92,9 @@ export function fromOverpass(el, center, look = SEARCH.sugars) {
     web: httpUrl(t.website || t['contact:website']),
     dist: metersBetween(center, { lat, lon }),
     chain: Boolean(t['brand:wikidata']) || isChain(t.name, look),
+    // 2: someone confirmed it's there. 1: someone worked on its listing. 0: nothing lately.
+    proof: [t.check_date, t['check_date:opening_hours'], t['survey:date']].some(recent) ? 2 : recent(el.timestamp) ? 1 : 0,
+    edit: `${el.uid} ${el.timestamp?.slice(0, 10)}`, // who, and which day
     skip:
       look.not(about) ||
       look.notCuisine(t.cuisine || '') ||
@@ -107,34 +113,69 @@ async function getJson(url, opts = {}, ms = 20000) {
   return r.json();
 }
 
-async function overpass(center, radius, look) {
-  const at = `(around:${Math.round(radius)},${center.lat.toFixed(5)},${center.lon.toFixed(5)})`;
-  const query = `[out:json][timeout:25];(${look.osm.map((k) => `nwr${k}["name"]${at};`).join('')});out center tags;`;
-  let problem;
-  // The main server turns people away for a moment when it's busy, so it gets a second chance.
-  for (const [i, url] of [OVERPASS[0], ...OVERPASS].entries()) {
-    try {
-      if (i === 1) await pause(2500);
-      const data = await getJson(url, { method: 'POST', body: new URLSearchParams({ data: query }) }, 26000);
-      // Overpass reports a timeout as a normal reply with a "remark" and missing results.
-      if (data.remark && /error|timed out/i.test(data.remark)) throw new Error(data.remark);
-      return data.elements.map((e) => fromOverpass(e, center, look)).filter(Boolean);
-    } catch (err) {
-      problem = err;
-      console.warn('Shop search failed, trying the next source.', url, err);
-    }
-  }
-  throw problem;
+/** Edits made in bulk don't show that anyone has seen the shop. */
+export function dropBulk(list) {
+  const sizes = new Map();
+  for (const s of list) sizes.set(s.edit, (sizes.get(s.edit) || 0) + 1);
+  return list.map((s) => (s.proof === 1 && sizes.get(s.edit) >= BULK ? { ...s, proof: 0 } : s));
 }
 
-/** Looks close by first, and only goes farther out if there aren't enough shops there. */
+function overpass(center, radius, look) {
+  const at = `(around:${Math.round(radius)},${center.lat.toFixed(5)},${center.lon.toFixed(5)})`;
+  const query = `[out:json][timeout:25];(${look.osm.map((k) => `nwr${k}["name"]${at};`).join('')});out center meta;`;
+  const ask = async (url) => {
+    const data = await getJson(url, { method: 'POST', body: new URLSearchParams({ data: query }) }, 26000);
+    // Overpass reports a timeout as a normal reply with a "remark" and missing results.
+    if (data.remark && /error|timed out/i.test(data.remark)) throw new Error(data.remark);
+    return dropBulk(data.elements.map((e) => fromOverpass(e, center, look)).filter(Boolean));
+  };
+  return firstAnswer(OVERPASS, ask);
+}
+
+/**
+ * Asks the servers in turn, moving on when one fails or keeps us waiting, and takes the first answer.
+ * They turn people away for a moment when they're busy, so each one gets a second chance.
+ */
+export function firstAnswer(servers, ask, patience = 7000) {
+  const turns = servers.flatMap((url) => [[url, 0], [url, 2500]]);
+  return new Promise((resolve, reject) => {
+    let waiting = 0;
+    let timer;
+    const next = async () => {
+      clearTimeout(timer);
+      if (!turns.length) return;
+      const [url, wait] = turns.shift();
+      waiting++;
+      timer = setTimeout(() => {
+        if (turns[0]?.[0] === url) turns.shift(); // no point asking a silent server twice
+        next();
+      }, patience + wait);
+      try {
+        await pause(wait);
+        const answer = await ask(url);
+        turns.length = 0;
+        clearTimeout(timer);
+        resolve(answer);
+      } catch (err) {
+        console.warn('Shop search failed, trying the next source.', url, err);
+        waiting--;
+        if (turns.length) next();
+        else if (!waiting) reject(err);
+      }
+    };
+    next();
+  });
+}
+
+const counts = (s) => s.proof && !s.skip && !s.chain;
+/** Looks close by first, and only goes farther out if there aren't enough shops there. `reached` is how far it got. */
 async function fromStreetMap(center, radius, look) {
   const near = radius > 8000 ? 8000 : 2500;
   if (near < radius) {
-    const found = await overpass(center, near, look);
-    if (found.filter((s) => !s.skip && !s.chain).length >= PLENTY) return found;
+    const list = await overpass(center, near, look);
+    if (list.filter(counts).length >= PLENTY) return { list, reached: near };
   }
-  return overpass(center, radius, look);
+  return { list: await overpass(center, radius, look), reached: radius };
 }
 
 // ---- Overture ----
@@ -150,6 +191,8 @@ export function fromOverture({ lat, lon, kind, tags }, center, look = SEARCH.sug
   const name = String(tags['@name'] || '').trim();
   const where = list('addresses');
   const site = list('websites');
+  const status = tags.operating_status || '';
+  const { dataset } = list('sources');
   return {
     id: tags.id,
     name,
@@ -161,10 +204,15 @@ export function fromOverture({ lat, lon, kind, tags }, center, look = SEARCH.sug
     web: httpUrl(typeof site === 'string' ? site : ''),
     dist: metersBetween(center, { lat, lon }),
     chain: isChain(name, look),
+    // Overture gathers listings from many companies. Only two of them keep up with closings well enough
+    // to count as proof: Meta (a business's own page) and AllThePlaces (each chain's own list of stores).
+    // Below 0.95, Meta's are mostly dead: OpenStreetMap has about 70% of the ones above, and 17% around 0.92.
+    proof: status === 'open' && ((dataset === 'meta' && tags.confidence >= 0.95) || dataset === 'AllThePlaces') ? 2 : 0,
+    closed: Boolean(status) && status !== 'open',
+    doubt: dataset === 'meta' && !status, // there's a page, but nothing shows the place is open
     skip:
       look.not(name) ||
-      !(tags.confidence >= 0.5) || // Overture's own estimate that the place is real and still there
-      (Boolean(tags.operating_status) && tags.operating_status !== 'open') ||
+      !(tags.confidence >= 0.5) || // how sure Overture is that the place exists, or once did
       !(look.kinds.test(kind) || look.could(kind, tags.taxonomy || '')),
   };
 }
@@ -172,8 +220,9 @@ export function fromOverture({ lat, lon, kind, tags }, center, look = SEARCH.sug
 async function fromOvertureMaps(center, radius, look) {
   const want = (name, kind) => look.kinds.test(kind) || look.named.test(name);
   const read = (p) => fromOverture(p, center, look);
-  const enough = (places, meters) => places.map(read).filter((s) => !s.skip && !s.chain && s.dist <= meters).length >= PLENTY;
-  return (await placesAround(center, radius, want, enough)).map(read).filter((s) => s.id && s.name);
+  const enough = (places, meters) => places.map(read).filter((s) => counts(s) && s.dist <= meters).length >= PLENTY;
+  const { places, reached } = await placesAround(center, radius, want, enough);
+  return { list: places.map(read).filter((s) => s.id && s.name), reached };
 }
 
 // ---- Putting the two together ----
@@ -193,6 +242,7 @@ function shorten(name) {
 /** Are these two listings the same shop? */
 export function samePlace(a, b) {
   if (a.id === b.id) return true;
+  if (Math.abs(a.lat - b.lat) > 0.003) return false; // over 300 meters: skip the slower math
   const apart = metersBetween(a, b);
   if (apart > 300) return false;
   const [x, y] = [coreName(a.name), coreName(b.name)];
@@ -201,33 +251,65 @@ export function samePlace(a, b) {
   return short.length >= 4 && long.startsWith(`${short} `) && apart <= 150;
 }
 
+const MOST = 1000; // listings looked at from each map, closest first
 /** One list, closest first, with each shop in it once. Earlier lists win; later ones fill the gaps. */
 export function combine(...lists) {
   const all = [];
-  for (const s of lists.flatMap((l) => [...l].sort((a, b) => a.dist - b.dist).slice(0, 600))) {
+  for (const s of lists.flatMap((l) => [...l].sort((a, b) => a.dist - b.dist).slice(0, MOST))) {
     const known = all.find((k) => samePlace(k, s));
     if (!known) all.push({ ...s });
     else {
       for (const k of ['street', 'city', 'hours', 'web']) known[k] ||= s[k];
-      known.chain ||= s.chain;
+      for (const k of ['chain', 'closed', 'doubt']) known[k] ||= s[k];
+      known.proof = Math.max(known.proof || 0, s.proof || 0);
     }
   }
   return all.sort((a, b) => a.dist - b.dist || (a.id < b.id ? -1 : 1));
 }
 
+const STREET_WORDS = /^(n|s|e|w|north|south|east|west|st|str|street|ave|av|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|pl|place|hwy|highway|pkwy|parkway)$/;
+/** "1553 N Platte Street, Suite 130" and "1553 Platte St" both become "1553 platte". Blank without a house number. */
+export function doorway(street) {
+  const [main] = street.toLowerCase().normalize('NFD').replace(/\p{M}|[.'’]/gu, '').split(/,|#|(?<!\p{L})(?:suite|ste|unit|floor|fl|apt|bldg|building)(?!\p{L})/u);
+  const words = main.split(/[^\p{L}\p{N}]+/u).filter((w) => w && !STREET_WORDS.test(w));
+  return words.length > 1 && words.some((w) => /^\d/.test(w)) ? words.sort().join(' ') : '';
+}
+
+/**
+ * Splits what the two maps list into `shops`, with recent proof that they're open, and `unsure`, without.
+ * Two shops can share an address, as in a food hall, but only if each one's proof is solid. Otherwise
+ * the weaker one is probably who was there before.
+ */
+export function sift(osm, overture, look = SEARCH.sugars) {
+  // Drop what isn't a shop only after matching, so a "no" from one map can count for both.
+  const no = look.veto ? [...osm, ...overture].filter((s) => s.skip && look.not(s.name)) : [];
+  const all = combine(osm.filter((s) => !s.skip), overture.filter((s) => !s.skip)).filter((s) => !no.some((n) => samePlace(n, s)));
+  const open = (s) => !s.closed && (s.proof === 2 || (s.proof === 1 && !s.doubt));
+  const solid = new Map();
+  for (const s of all) {
+    const at = doorway(s.street);
+    if (at && open(s) && s.proof === 2) solid.set(at, [...(solid.get(at) || []), s]);
+  }
+  const replaced = (s) => s.proof < 2 && (solid.get(doorway(s.street)) || []).some((o) => metersBetween(o, s) < 150);
+  const sure = new Set(all.filter((s) => open(s) && !replaced(s)));
+  return { shops: [...sure], unsure: all.filter((s) => !sure.has(s)) };
+}
+
 /**
  * The coffee shops, or ice cream shops, within `radius` meters of `center`, closest first.
+ * `shops` are ones we're confident are open, and `unsure` the rest. `reached` is how far out we got, in
+ * meters, with `both` maps and with `overture` alone: past that, not being found means nothing.
  * `partial` is true if one of the two maps didn't answer, so some shops may be missing.
  */
 export async function findShops(center, radius, side) {
   const look = SEARCH[side];
-  const answers = await Promise.allSettled([within(30000, fromStreetMap(center, radius, look)), within(45000, fromOvertureMaps(center, radius, look))]);
+  const answers = await Promise.allSettled([within(35000, fromStreetMap(center, radius, look)), within(45000, fromOvertureMaps(center, radius, look))]);
   const [osm, overture] = answers.map((a) => (a.status === 'fulfilled' ? a.value : (console.warn('Shop search:', a.reason), null)));
   if (!osm && !overture) throw new Error('No shop search answered.');
-  // Drop what isn't a shop only after matching, so a "no" from one map can count for both.
-  const no = look.veto ? [...(osm || []), ...(overture || [])].filter((s) => s.skip && look.not(s.name)) : [];
-  const shops = combine((osm || []).filter((s) => !s.skip), (overture || []).filter((s) => !s.skip));
-  return { partial: !osm || !overture, shops: shops.filter((s) => s.dist <= radius && !no.some((n) => samePlace(n, s))) };
+  const lists = [osm, overture].map((m) => (m?.list || []).filter((s) => s.dist <= radius));
+  const cut = lists.map((l) => (l.length > MOST ? l.map((s) => s.dist).sort((a, b) => a - b)[MOST] : radius));
+  const [near, far] = [osm, overture].map((m, i) => Math.min(cut[i], m?.reached ?? 0));
+  return { ...sift(...lists, look), partial: !osm || !overture, reached: { both: Math.min(near, far), overture: far } };
 }
 
 // ---- Places by name ----
