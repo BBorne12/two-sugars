@@ -29,7 +29,10 @@ function base(L, el) {
   return map;
 }
 const pin = (L, name, text = '', size = 30) => L.divIcon({ className: `pin ${name}`, html: `<i>${text}</i>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-const ring = (L, at, radius) => L.circle(at, { radius, color: '#b4182d', weight: 2, fillColor: '#b4182d', fillOpacity: 0.07, interactive: false });
+function ring(L, at, radius) {
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--main').trim();
+  return L.circle(at, { radius, color, weight: 2, fillColor: color, fillOpacity: 0.07, interactive: false });
+}
 
 /** Shows exactly where a search is centered and how far it reaches. Drag the pin or tap to move it. */
 export async function areaMap(el, at, radius, onMove) {

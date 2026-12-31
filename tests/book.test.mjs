@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDEAS, MOODS, ideaFor } from '../js/ideas.js';
-import { addShops, average, cleanBook, forLink, gather, makeBook, mergeBooks, pickShops, tally } from '../js/book.js';
-import { combine, coreName, fromOverpass, fromOverture, metersBetween, samePlace } from '../js/places.js';
+import { COVER_IDS, addShops, average, cleanBook, forLink, gather, makeBook, mergeBooks, pickShops, tally } from '../js/book.js';
+import { SEARCH, combine, coreName, fromOverpass, fromOverture, metersBetween, samePlace } from '../js/places.js';
+import { SIDES, sideOf } from '../js/sides.js';
+import { COVERS } from '../js/art.js';
 import { squaresAround, tileId } from '../js/overture.js';
 import { addBook, packBook, unpackBook } from '../js/store.js';
 
@@ -20,6 +22,38 @@ test('ideas are complete, and each shop goes through all of them', () => {
   assert.equal(new Set(IDEAS.map((_, turn) => ideaFor('n123', ['Ana', 'Bo'], turn).title)).size, IDEAS.length);
   assert.deepEqual(ideaFor('n123', ['Ana', 'Bo']), ideaFor('n123', ['Ana', 'Bo']));
   for (let i = 0; i < 80; i++) assert.doesNotMatch(ideaFor(`n${i}`, ['Ana', 'Bo'], i).text, /[{}]/);
+});
+
+test('coffee and ice cream have all the same parts', () => {
+  for (const both of [SIDES, SEARCH, COVERS]) assert.deepEqual(Object.keys(both.scoops), Object.keys(both.sugars));
+  assert.deepEqual(Object.keys(COVERS.sugars), COVER_IDS);
+  for (const x of IDEAS) {
+    const ice = { ...x, ...x.scoops };
+    assert.doesNotMatch(`${ice.title} ${ice.text}`, /coffee|café|barista|latte|espresso|\bsips?\b|\bmugs?\b|pastr|croissant|\bbeans?\b|drinks?\b/i, x.title);
+    assert.equal(ideaFor('n1', ['Ana', 'Bo'], 0, 'scoops').mood, ideaFor('n1', ['Ana', 'Bo']).mood);
+  }
+});
+
+test('an ice cream book stays one, wherever it goes', async () => {
+  const b = make({ side: 'scoops', books: [make(), make()] });
+  assert.deepEqual([sideOf(b), sideOf(make()), b.cover], ['scoops', 'sugars', 'cherry']);
+  assert.equal(make({ side: 'scoops', books: [b] }).cover, 'leaf');
+  assert.match(b.id, /^[A-Za-z0-9_-]{1,40}$/, 'the database takes it');
+  assert.equal(sideOf(await unpackBook(await packBook(b))), 'scoops');
+  assert.equal(sideOf(mergeBooks(null, b, structuredClone(b))), 'scoops');
+});
+
+test('ice cream shops are told from everything else', () => {
+  const on = (name, tags = {}) => fromOverpass({ type: 'node', id: 1, lat: place.lat, lon: place.lon, tags: { name, amenity: 'ice_cream', ...tags } }, place, SEARCH.scoops);
+  assert.deepEqual([on('Little Man Ice Cream').skip, on('Mister Frosty Ice Cream Truck').skip, on('Dairy Queen').chain, on('Little Man Ice Cream').chain], [false, true, true, false]);
+  const read = (name, kind) => fromOverture({ ...place, kind, tags: { '@name': name, id: 'x', confidence: 0.9 } }, place, SEARCH.scoops);
+  for (const [name, kind] of [['Sweet Action', 'ice_cream_shop'], ['Lahaina Shave Ice', 'shaved_ice_shop'], ['Gelateria Venchi', 'restaurant'], ['Coffee And Gelato', 'coffee_shop']]) assert.equal(read(name, kind).skip, false, name);
+  for (const [name, kind] of [['Reddy Ice', 'shaved_ice_shop'], ['Scoop Retail', 'shopping'], ['Curtis Park Creamery', 'mexican_restaurant'], ['Ice Cream Festival', 'festival_venue']]) assert.equal(read(name, kind).skip, true, name);
+  for (const name of ['Micheladas Terry’s', 'Micheladeria Las De La Colonia', 'Carrito de Gelatinas', 'Euro Surgelati Italia', 'Marble Bar']) assert.doesNotMatch(name, SEARCH.scoops.named);
+  for (const name of ['Paletería Don Rafa', 'Helados Betinho', 'Gelateria Fru Or', 'JB Scoops', 'Eiscafé Venezia', 'Curtis Park Creamery']) assert.match(name, SEARCH.scoops.named);
+  assert.equal(on('Ben & Jerry’s').chain, true);
+  assert.equal(samePlace(shop(1, 0, { name: 'Milk Box Ice Creamery' }), shop(2, 30, { name: 'Milkbox Ice Creamery' })), true);
+  assert.equal(samePlace(shop(1, 0, { name: 'Sweet Cow Ice Cream' }), shop(2, 200, { name: 'Sweet Cow' })), true);
 });
 
 test('a book holds the closest shops, in order, however the search returned them', () => {

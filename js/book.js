@@ -1,8 +1,10 @@
 // Building, checking and merging books. Pure functions only, so they are easy to test.
 //
-// A book is a place and the coffee shops around it. Each shop carries what the two of you
-// recorded there: beans (a 1 to 5 rating from each of you) and any number of visits.
+// A book is a place and the coffee shops, or ice cream shops, around it. Each shop carries what the two of
+// you recorded there: any number of visits, and `beans`, a 1 to 5 rating from each of you (shown as cones
+// in an ice cream book).
 import { metersBetween, samePlace } from './places.js';
+import { idFor, sideOf } from './sides.js';
 
 export const COVER_IDS = ['cherry', 'leaf', 'enamel', 'apricot', 'plum'];
 export const MAX_PHOTOS = 8;
@@ -20,16 +22,16 @@ export function pickShops(found, { skipChains = true, known = [], limit = BOOK_S
   return [...own, ...fresh.filter((s) => s.chain && s.dist <= edge).slice(0, limit / 2)];
 }
 
-export function makeBook({ label, place, radius, skipChains, names, found, whole = true, books = [], now = Date.now() }) {
+export function makeBook({ label, place, radius, skipChains, names, found, whole = true, side = 'sugars', books = [], now = Date.now() }) {
   return cleanBook({
-    id: newId(),
+    id: idFor(side, newId()),
     label,
     lat: place.lat,
     lon: place.lon,
     radius,
     skipChains,
     names,
-    cover: COVER_IDS[books.length % COVER_IDS.length],
+    cover: COVER_IDS[books.filter((b) => sideOf(b) === side).length % COVER_IDS.length],
     made: now,
     whole,
     shops: pickShops(found, { skipChains }),
@@ -70,7 +72,7 @@ export const cleanVisit = (v) => ({
 
 const cleanShop = (s) => ({
   id: idOf(s?.id) || 'shop',
-  name: str(s?.name, 120) || 'Coffee shop',
+  name: str(s?.name, 120) || 'A shop',
   lat: place(s?.lat, 90),
   lon: place(s?.lon, 180),
   street: str(s?.street, 120),

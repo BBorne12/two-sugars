@@ -1,16 +1,18 @@
-import { MOODS, ideaFor } from './ideas.js';
+import { SIDES, sideOf } from './sides.js';
+import { ideaFor } from './ideas.js';
 import { BOOK_SIZE, MAX_PHOTOS, addShops, average, cleanVisit, gather, isWalk, makeBook, mergeVisit, newId, photosIn, seats, tally, tried } from './book.js';
 import { findShops, metersBetween, samePlace, searchPlaces, townAt, whereAmI } from './places.js';
 import * as store from './store.js';
 import * as cloud from './cloud.js';
 import { makeSync } from './sync.js';
 import { areaMap, shopsMap } from './map.js';
-import { COVERS, bean, coverArt, cup, icon, logo, tableScene } from './art.js';
+import { COVERS, coverArt, dish, icon, logo, mark, tableScene } from './art.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const state = store.load();
 const ui = {
+  side: 'sugars', // coffee or ice cream: see sides.js
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
   sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
   map: null, urls: [], drawn: '', status: '',
@@ -18,6 +20,7 @@ const ui = {
   asked: '', // where you asked for an invite to be sent
 };
 const live = () => state.books.filter((b) => !b.deleted);
+const words = () => SIDES[ui.side];
 const visitKey = (book, shop, id) => `${book.id}/${shop.id}/${id}`;
 
 const REACH = [
@@ -84,8 +87,10 @@ const onApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
 const ours = (book) => Boolean(seats(book, state.names || []));
 /** The two people a book is about: you, or whoever sent it. */
 const people = (book) => (ours(book) ? state.names : book.names);
-const booksOf = (book) => (ours(book) ? live().filter(ours) : [book]);
-const records = (book) => (book && !ours(book) ? gather([book], book.names) : gather(live(), state.names || []));
+/** Coffee books and ice cream books are kept apart, so a place that sells both gets beans in one and cones in the other. */
+const onSide = (side = ui.side) => live().filter((b) => sideOf(b) === side);
+const booksOf = (book) => (ours(book) ? onSide(sideOf(book)).filter(ours) : [book]);
+const records = (book) => (book && !ours(book) ? gather([book], book.names) : gather(onSide(book && sideOf(book)), state.names || []));
 const inView = (book, seen = records(book)) => book.shops.filter((s) => !s.out && (!(book.skipChains && s.chain) || tried(seen.get(s.id))));
 /** Distances run from the middle of the book, or from you once you've asked for that. */
 const awayFrom = (book, s) => metersBetween(ui.sort === 'here' && ui.here ? ui.here : book, s);
@@ -114,25 +119,28 @@ function ask(text, yes, words = null) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes' && (words === null || box.value.trim())), { once: true }));
 }
 
-const beans = (n, label) =>
-  `<span class="beans" role="img" aria-label="${esc(label)}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= Math.round(n) ? 'on' : ''}">${bean()}</i>`).join('')}</span>`;
+/** The rating as a row of beans or cones. */
+const marks = (n, label) =>
+  `<span class="marks" role="img" aria-label="${esc(label)}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= Math.round(n) ? 'on' : ''}">${mark(ui.side)}</i>`).join('')}</span>`;
 
 // ---- Views ----
 
 function header() {
-  $('#top').innerHTML = `<a class="brand" href="#/">${logo()}<span>Two Sugars <small>Vacation coffee time</small></span></a>
-    ${state.names ? '<nav><a href="#/new">New book</a><a href="#/us">Us</a></nav>' : ''}`;
+  const w = words();
+  $('#top').innerHTML = `<a class="brand" href="${w.home}">${logo(ui.side)}<span>${w.name} <small>${w.tagline}</small></span></a>
+    <nav class="switch" aria-label="Switch between Two Sugars and Two Scoops">${Object.entries(SIDES).map(([id, s]) => `<a href="${s.home}"${id === ui.side ? ' aria-current="true"' : ''}><i class="on">${mark(id)}</i>${s.tab}</a>`).join('')}</nav>
+    ${state.names ? `<nav class="menu" aria-label="Menu"><a href="${w.new}">New book</a><a href="#/us">Us</a></nav>` : ''}`;
 }
 
 function hero(form, small) {
   return `<section class="hero">
     <div class="hero-text">
-      <h1 tabindex="-1">Vacation coffee time</h1>
-      <p>A book for two of the coffee shops around you, whether you’re away or at home. See every shop nearby, go try them, and keep what you loved about each one.</p>
+      <h1 tabindex="-1">${words().tagline}</h1>
+      <p>${words().about}</p>
       ${form}
       <p class="small">${small}</p>
     </div>
-    <div class="hero-art">${tableScene()}</div>
+    <div class="hero-art">${tableScene(ui.side)}</div>
   </section>`;
 }
 const nameBoxes = ([a, b] = ['', '']) => `<label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" value="${esc(a)}" required></label>
@@ -142,7 +150,7 @@ const pinBox = (label = 'PIN') => `<label for="pin">${label}<input id="pin" name
 const PROBLEM = '<p id="problem" class="problem" role="alert"></p>';
 
 const tryIt = () => hero(`<form id="names-form" class="names">${nameBoxes()}<button>Start our shelf</button></form>`,
-  cloud.cloudReady ? 'This shelf will stay on this device only. <a href="#/">Sign in to a shared shelf instead</a>' : 'Did your partner send you a book? <a href="#/us">Open their link</a>');
+  cloud.cloudReady ? `This shelf will stay on this device only. <a href="${words().home}">Sign in to a shared shelf instead</a>` : 'Did your partner send you a book? <a href="#/us">Open their link</a>');
 
 function welcome() {
   if (!cloud.cloudReady) return tryIt();
@@ -154,26 +162,26 @@ function welcome() {
 function askPage() {
   if (ui.asked) return `<section class="wrap narrow"><h1 tabindex="-1">Request sent</h1><p>If you’re in, your invite will arrive at <b>${esc(ui.asked)}</b>. It comes from Two Sugars at classclaim.cc, so check your spam folder if you don’t see it.</p><a class="btn" href="#/try">Try it on this device meanwhile</a></section>`;
   return `<section class="wrap narrow"><h1 tabindex="-1">Request an invite</h1>
-    <form id="ask-form" class="panel"><p>Two Sugars is by invitation for now. Say who you are, and you’ll get an email with a link to set up a shelf for the two of you.</p>
+    <form id="ask-form" class="panel"><p>Two Sugars and Two Scoops are by invitation for now. Say who you are, and you’ll get an email with a link to set up a shelf for the two of you. It holds your coffee books and your ice cream books.</p>
       <label for="ask-name">Your name<input id="ask-name" name="name" maxlength="60" autocomplete="name" required></label>
       <label for="ask-email">Email<input id="ask-email" name="email" type="email" maxlength="200" autocomplete="email" required></label>
       <label for="ask-note">Anything you’d like to add (optional)<textarea id="ask-note" name="note" rows="3" maxlength="500"></textarea></label>
       <div class="trap" aria-hidden="true"><label for="ask-website">Leave this empty<input id="ask-website" name="website" tabindex="-1" autocomplete="off"></label></div>
       ${PROBLEM}<button class="big" id="ask-go">Send request</button>
       <p class="small">Your name and email are only used to answer you. They come off our list once you’re answered, or after 60 days.</p>
-      <p class="end"><a href="#/">Not now</a></p></form></section>`;
+      <p class="end"><a href="${words().home}">Not now</a></p></form></section>`;
 }
 
 /** Signed in, but the shelf hasn't arrived yet. */
 const waiting = () => `<section class="wrap narrow" id="waiting"><h1 tabindex="-1">Getting your shelf…</h1>${statusText()}</section>`;
 
 const cover = (all) => (b) => {
-  const c = COVERS[b.cover];
+  const c = COVERS[sideOf(b)][b.cover];
   const seen = ours(b) ? all : records(b);
   const shops = inView(b, seen);
   const n = shops.filter((s) => tried(seen.get(s.id))).length;
   return `<a class="cover" href="#/book/${b.id}" style="--bg:${c.bg};--on:${c.ink};--spine:${c.spine}">
-    <span class="cover-art">${coverArt(b.cover)}</span>
+    <span class="cover-art">${coverArt(b.cover, sideOf(b))}</span>
     <strong>${esc(b.label)}</strong>
     <span class="cover-sub">${plural(shops.length, 'shop')}${n ? `, ${n} tried` : ''}</span>
   </a>`;
@@ -181,15 +189,15 @@ const cover = (all) => (b) => {
 
 function shelf() {
   const [a, b] = state.names;
-  const books = live().reverse();
+  const books = onSide().reverse();
   const seen = records();
   const t = tally(seen);
   const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="wrap">
     <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
-    ${syncLine()}${books.length ? '' : bothPhones()}
+    ${syncLine()}${live().length ? '' : bothPhones()}
     <div class="shelf">${books.map(cover(seen)).join('')}
-      <a class="cover blank" href="#/new"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
+      <a class="cover blank" href="${words().new}"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : live().length ? `Make your first ${words().book}` : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
     </div>
     ${
       t.shops
@@ -207,7 +215,7 @@ function shelf() {
 
 function newBook() {
   return `<section class="wrap narrow">
-    <h1 tabindex="-1">Make a new book</h1>
+    <h1 tabindex="-1">Make a new ${words().book}</h1>
     <form id="book-form">
       <fieldset><legend>Where should we look?</legend>
         <div id="place">${placePicker()}</div>
@@ -253,7 +261,7 @@ function redrawPicker() {
 const nameHint = () => $('#book-name') && ($('#book-name').placeholder = bookName(draft));
 
 function bookView(book) {
-  const c = COVERS[book.cover];
+  const c = COVERS[sideOf(book)][book.cover];
   const seen = records(book);
   const shops = inView(book, seen);
   const n = shops.filter((s) => tried(seen.get(s.id))).length;
@@ -264,10 +272,10 @@ function bookView(book) {
   return `<section class="bookband" style="--bg:${c.bg};--on:${c.ink}">
       <div class="wrap">
         <div><h1 tabindex="-1">${esc(book.label)}</h1>
-          <p>${plural(shops.length, 'coffee shop')}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${ours(book) ? 'You’ve' : 'They’ve'} tried ${n}.` : 'Go wherever looks good.'}</p>
+          <p>${plural(shops.length, words().shop)}${reach ? ` within ${far(reach)}` : ''}. ${n ? `${ours(book) ? 'You’ve' : 'They’ve'} tried ${n}.` : 'Go wherever looks good.'}</p>
           <div class="row"><button data-act="share" class="ghost">Share this book</button><button data-act="rename" class="ghost">Rename</button></div>
         </div>
-        <div class="band-art">${coverArt(book.cover)}</div>
+        <div class="band-art">${coverArt(book.cover, sideOf(book))}</div>
       </div>
     </section>
     <section class="wrap">
@@ -308,14 +316,14 @@ function shopRows(book, seen) {
       const been = record?.visits.length;
       return `<li><a class="shop${tried(record) ? ' been' : ''}" href="#/book/${book.id}/${s.id}"><span class="n">${i + 1}</span>
         <span class="what"><b>${esc(s.name)}</b><span>${[distance(away), esc(s.street)].filter(Boolean).join(', ')}</span></span>
-        ${tried(record) ? `<span class="score">${score ? beans(score, `${score.toFixed(1)} out of 5 beans`) : ''}${been ? `<span>${plural(been, 'visit')}</span>` : ''}</span>` : ''}</a></li>`;
+        ${tried(record) ? `<span class="score">${score ? marks(score, `${score.toFixed(1)} out of 5 ${words().mark}s`) : ''}${been ? `<span>${plural(been, 'visit')}</span>` : ''}</span>` : ''}</a></li>`;
     })
     .join('')}${rows.length < total ? `<li class="none"><button class="quiet" data-act="show-all">Show all ${total}</button></li>` : ''}`;
 }
 
 function addView(book) {
   return `<section class="wrap narrow"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a></p>
-    <h1 tabindex="-1">Add a coffee shop</h1>
+    <h1 tabindex="-1">${words().add}</h1>
     <form id="add-form">
       <label for="shop-name" class="gap">What’s it called?<input id="shop-name" name="name" maxlength="100" autocomplete="off" value="${esc(extra.name)}" required></label>
       <fieldset><legend>Where is it?</legend><div id="place">${placePicker()}</div></fieldset>
@@ -325,22 +333,22 @@ function addView(book) {
 }
 
 const thumbArt = (i) =>
-  `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="#b4182d"/>${cup(i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 'latte' : 'black', turn: 30 + i * 47 })}</svg>`;
+  `<svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="200" height="130" fill="var(--main)"/>${dish(ui.side, i % 2 ? 78 : 122, 74, 62, { kind: i % 3 ? 0 : 1, turn: 30 + i * 47 })}</svg>`;
 
 function shopView(book, shop) {
-  const c = COVERS[book.cover];
+  const c = COVERS[sideOf(book)][book.cover];
   const record = records(book).get(shop.id) || { beans: [0, 0], visits: [] };
   const names = people(book);
   const whose = ours(book) ? 'Our' : 'Their';
-  const idea = ideaFor(shop.id, names, ui.ideas[shop.id]);
+  const idea = ideaFor(shop.id, names, ui.ideas[shop.id], ui.side);
   const go = directions(book, shop);
   const hours = niceHours(shop.hours);
   const fromHere = ui.sort === 'here' && ui.here;
-  const rate = (i) => `<div class="person" role="group" aria-label="${esc(names[i])}’s beans"><b>${esc(names[i])}</b><span class="rate">${[1, 2, 3, 4, 5]
-    .map((n) => `<button class="${n <= record.beans[i] ? 'on' : ''}" data-act="bean" data-who="${i}" data-n="${n}" aria-pressed="${n === record.beans[i]}" aria-label="${plural(n, 'bean')}">${bean()}</button>`)
+  const rate = (i) => `<div class="person" role="group" aria-label="${esc(names[i])}’s ${words().mark}s"><b>${esc(names[i])}</b><span class="rate">${[1, 2, 3, 4, 5]
+    .map((n) => `<button class="${n <= record.beans[i] ? 'on' : ''}" data-act="rate" data-who="${i}" data-n="${n}" aria-pressed="${n === record.beans[i]}" aria-label="${plural(n, words().mark)}">${mark(ui.side)}</button>`)
     .join('')}</span></div>`;
   const score = average(record);
-  const rating = `<h2 class="beans-top">${whose} beans</h2><div class="ours">${rate(0)}${rate(1)}</div>${record.beans.every(Boolean) ? `<p class="both">${score.toFixed(1)} out of 5 together</p>` : ''}`;
+  const rating = `<h2 class="marks-top">${whose} ${words().mark}s</h2><div class="ours">${rate(0)}${rate(1)}</div>${record.beans.every(Boolean) ? `<p class="both">${score.toFixed(1)} out of 5 together</p>` : ''}`;
   const left = `<h1 tabindex="-1">${esc(shop.name)}</h1>
     <p class="addr">${[shop.street, shop.city].filter(Boolean).map((x) => `${esc(x)}<br>`).join('')}${distance(awayFrom(book, shop))} ${fromHere ? 'from where you are now' : 'from the middle of this book'}</p>
     ${hours ? `<p class="hours"><b>Listed hours</b>${hours}</p>` : ''}
@@ -375,7 +383,7 @@ function visitForm(shop, names) {
       <div class="side"><h1 tabindex="-1">${ui.base ? 'Your visit' : 'How was it?'}</h1><p>${esc(shop.name)}</p>
         <div class="prints" id="prints">${prints()}</div>
         <label for="date">Date<input type="date" id="date" name="date" value="${esc(v.date)}" max="${today()}"></label></div>
-      <div class="side"><label for="note">What did you enjoy?<textarea id="note" name="note" rows="6" maxlength="2000" placeholder="The corner table, the almond croissant, the rain outside…">${esc(v.note)}</textarea></label>
+      <div class="side"><label for="note">What did you enjoy?<textarea id="note" name="note" rows="6" maxlength="2000" placeholder="${words().loved}">${esc(v.note)}</textarea></label>
         ${order(0)}${order(1)}
         <div class="row"><button class="big">Save this visit</button><button type="button" class="quiet" data-act="cancel-visit">Cancel</button></div>
         ${ui.base ? '<p class="end"><button type="button" class="textbtn" data-act="delete-visit">Delete this visit</button></p>' : ''}</div>
@@ -404,11 +412,11 @@ function us() {
     }
     ${
       deleted.length
-        ? `<div class="panel"><h2>Deleted books</h2><ul class="trash">${deleted.map((x) => `<li><span><b>${esc(x.label)}</b>${plural(inView(x).length, 'shop')}</span><button class="quiet" data-act="bring-back" data-id="${x.id}">Bring back</button></li>`).join('')}</ul></div>`
+        ? `<div class="panel"><h2>Deleted books</h2><ul class="trash">${deleted.map((x) => `<li><span><b>${esc(x.label)}</b>${plural(inView(x).length, SIDES[sideOf(x)].shop)}</span><button class="quiet" data-act="bring-back" data-id="${x.id}">Bring back</button></li>`).join('')}</ul></div>`
         : ''
     }
     <form id="link-form" class="panel"><h2>Open a shared book</h2>
-      <p>Paste a book link someone sent you. If you already have that book, their beans and notes are added to yours.</p>
+      <p>Paste a book link someone sent you. If you already have that book, their ratings and notes are added to yours.</p>
       <label for="link">Book link<input id="link" name="link" autocomplete="off" required></label><button>Open book</button></form>
     <div class="panel"><h2>Keep a backup</h2>
       <p>${cloud.cloudReady ? 'A file with every book, note and photo, to keep somewhere of your own. Saving one or two a year is plenty.' : 'Your books and photos live on this device, not on a server. Save a backup file now and then, or use one to move to a new phone.'}</p>
@@ -460,7 +468,7 @@ function pinPage(sub) {
     change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', pinBox('New PIN'), 'Save the new PIN', 'Keep the old one'],
     name: [name ? 'Rename your shelf' : 'Name your shelf', 'You’ll sign in with this name, and your PIN, on any new device. Devices that are already in stay in.', shelfBox(name || suggestName(state.names)), 'Save this name', 'Not now'],
   }[mode];
-  return pinForm(mode, title, text, boxes, button, `<p class="end">${mode === 'enter' && !cloud.shutOut() ? '<a href="#/ask">Request an invite</a>' : ''}<a href="${mode === 'enter' ? '#/' : '#/us'}">${leave}</a></p>`);
+  return pinForm(mode, title, text, boxes, button, `<p class="end">${mode === 'enter' && !cloud.shutOut() ? '<a href="#/ask">Request an invite</a>' : ''}<a href="${mode === 'enter' ? words().home : '#/us'}">${leave}</a></p>`);
 }
 const pinForm = (mode, title, text, boxes, button, end = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
     <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>${boxes}${PROBLEM}<button class="big" id="pin-go">${button}</button>${end}</form></section>`;
@@ -469,7 +477,7 @@ const suggestName = (names) => (names || []).map((n) => n.trim().toLowerCase().r
 /** Where an invite link leads: start a shelf, or choose a new PIN for one. */
 function invitePage(code) {
   const page = (title, text, more = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1><p>${text}</p>${PROBLEM}${more}</section>`;
-  if (cloud.signedIn()) return page('You already have a shelf', 'This device is signed in, so there’s nothing to set up here. If this invite is for another couple, send them the link.', '<a class="btn" href="#/">Back to our shelf</a>');
+  if (cloud.signedIn()) return page('You already have a shelf', 'This device is signed in, so there’s nothing to set up here. If this invite is for another couple, send them the link.', `<a class="btn" href="${words().home}">Back to our shelf</a>`);
   if (ui.invite?.code !== code) {
     openInvite(code);
     return page('One moment', 'Opening your invite…');
@@ -518,11 +526,19 @@ async function loadCouples() {
   if (JSON.stringify(ui.couples) !== was) drawCouples();
 }
 
-const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="#/">Back to the shelf</a></section>`;
+const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="${words().home}">Back to the shelf</a></section>`;
 
 // ---- Routing ----
 
-const route = () => location.hash.replace(/^#\/?/, '').split('/');
+const path = () => location.hash.replace(/^#\/?/, '').split('/');
+/** The parts of the address, without the "scoops" that puts a page on that side. */
+const route = () => (path()[0] === 'scoops' ? [path()[1] || '', ...path().slice(2)] : path());
+/** The shelf and "New book" have an address on each side, and a book belongs to one. Other pages stay on the side you came from. */
+function sideHere() {
+  const [kind, id] = route();
+  if (path()[0] === 'scoops') return 'scoops';
+  return kind === 'book' ? sideOf({ id }) : ['', 'new'].includes(kind) ? 'sugars' : ui.side;
+}
 function current() {
   const [kind, id, sid] = route();
   const book = kind === 'book' ? live().find((b) => b.id === id) : null;
@@ -534,6 +550,8 @@ async function render({ keepScroll = false } = {}) {
   const { kind, book, shop, sid } = current();
   if (kind === 'join') return join(route()[1]);
   for (const u of ui.urls.splice(0)) URL.revokeObjectURL(u);
+  ui.side = document.documentElement.dataset.side = sideHere(); // the colors follow from this
+  $('meta[name=theme-color]').content = words().color;
   header();
   let html;
   if (kind === 'us') html = us();
@@ -546,7 +564,7 @@ async function render({ keepScroll = false } = {}) {
   else html = shelf();
   app.innerHTML = html;
   ui.drawn = snapshot();
-  document.title = book ? `${shop ? shop.name : book.label} · Two Sugars` : 'Two Sugars · Vacation coffee time';
+  document.title = book ? `${shop ? shop.name : book.label} · ${words().name}` : `${words().name} · ${words().tagline}`;
   if (!keepScroll) {
     scrollTo(0, 0);
     $('h1', app)?.focus({ preventScroll: true });
@@ -660,14 +678,14 @@ async function send(title, url, copied) {
   }
 }
 const share = async (book) =>
-  send(`Our ${book.label} coffee book`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, 'Link copied. It carries the shops, your beans and your notes, but not your photos.');
+  send(`Our ${book.label} ${words().book}`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, `Link copied. It carries the shops, your ${words().mark}s and your notes, but not your photos.`);
 
 async function moreShops(btn) {
   const { id, lat, lon, radius } = current().book;
   btn.disabled = true;
   btn.textContent = 'Looking…';
   try {
-    const { shops, partial } = await findShops({ lat, lon }, radius);
+    const { shops, partial } = await findShops({ lat, lon }, radius, sideOf({ id }));
     const book = live().find((b) => b.id === id); // it may have changed while we looked
     if (!book) return;
     const n = addShops(book, shops, !partial);
@@ -768,7 +786,7 @@ const actions = {
     const now = state.books.find((b) => b.id === book.id);
     if (now) now.deleted = Date.now();
     save();
-    go('#/');
+    go(words().home);
   },
   'bring-back'(btn) {
     state.books.find((b) => b.id === btn.dataset.id).deleted = 0;
@@ -793,8 +811,8 @@ const actions = {
     render({ keepScroll: true });
     $('[data-act=next-idea]').focus({ preventScroll: true });
   },
-  /** Tap a bean to rate. Tap your rating again to clear it. */
-  bean(btn) {
+  /** Tap a bean or a cone to rate. Tap your rating again to clear it. */
+  rate(btn) {
     const { shop } = current();
     const who = Number(btn.dataset.who);
     const n = Number(btn.dataset.n);
@@ -805,7 +823,7 @@ const actions = {
     }
     save();
     render({ keepScroll: true });
-    $(`[data-act=bean][data-who="${who}"][data-n="${n}"]`).focus({ preventScroll: true });
+    $(`[data-act=rate][data-who="${who}"][data-n="${n}"]`).focus({ preventScroll: true });
   },
   visit(btn) {
     const { book, shop } = current();
@@ -883,7 +901,7 @@ const actions = {
       await cloud.signOut();
       await emptyDevice();
     });
-    go('#/');
+    go(words().home);
     render();
   },
   async backup(btn) {
@@ -926,7 +944,7 @@ const forms = {
     const first = !state.names;
     setNames(names);
     save();
-    if (first) go(live().length ? '#/' : '#/new');
+    if (first) go(live().length ? words().home : words().new);
     else {
       render({ keepScroll: true });
       toast('Names saved.');
@@ -983,7 +1001,7 @@ const forms = {
     else shop.visits.push(flip(mine, swapped(current().book)));
     save();
     render();
-    if (!base && !average(records(current().book).get(shop.id))) toast('Saved. How many beans does it get?');
+    if (!base && !average(records(current().book).get(shop.id))) toast(`Saved. How many ${words().mark}s does it get?`);
   },
   async 'add-form'(data) {
     const { book } = current();
@@ -1018,15 +1036,16 @@ async function buildBook(data) {
     return $('#place-search')?.focus();
   }
   btn.disabled = true;
-  btn.textContent = 'Finding every coffee shop…';
+  btn.textContent = `Finding every ${words().shop}…`;
   const again = () => {
     btn.disabled = false;
     btn.textContent = 'Make our book';
   };
   const { place, reach, skipChains } = draft;
+  const { side } = ui; // you may switch while we look
   let found;
   try {
-    found = await findShops(place, reach);
+    found = await findShops(place, reach, side);
   } catch {
     again();
     problem.textContent = 'Couldn’t reach the shop search. Check your connection and try again in a minute.';
@@ -1036,10 +1055,10 @@ async function buildBook(data) {
   if (!n) {
     again();
     const canGrow = reach < REACH.at(-1).m;
-    problem.innerHTML = `${found.shops.length ? 'Only chains' : 'No coffee shops'} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : found.shops.length ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
+    problem.innerHTML = `${found.shops.length ? 'Only chains' : `No ${SIDES[side].shop}s`} turned up in that range. ${canGrow ? '<button type="button" class="textbtn" data-act="wider">Look farther out</button>' : found.shops.length ? 'Try including the chains.' : 'Try a bigger town nearby.'}`;
     return;
   }
-  const book = makeBook({ label: draft.label || bookName(draft), place, radius: reach, skipChains, names: state.names, found: found.shops, whole: !found.partial, books: state.books });
+  const book = makeBook({ label: draft.label || bookName(draft), place, radius: reach, skipChains, names: state.names, found: found.shops, whole: !found.partial, side, books: state.books });
   state.books.push(book);
   save();
   navigator.storage?.persist?.();
@@ -1112,7 +1131,7 @@ document.addEventListener('change', async (e) => {
     try {
       const n = await store.restore(state, file);
       save();
-      go('#/');
+      go(words().home);
       toast(`Restored ${plural(n, 'book')}.`);
     } catch (err) {
       e.target.value = '';
@@ -1250,7 +1269,7 @@ async function usePin(data, form) {
     });
     ui.invite = null;
     const ok = await runSync();
-    go('#/');
+    go(words().home);
     if (mode !== 'start') toast(ok ? 'Done. Your shelf is up to date on this device.' : 'You’re in. We’ll sync as soon as we can reach your shelf.');
   } catch (e) {
     if (e.code === 'no_invite' && mode !== 'enter') {

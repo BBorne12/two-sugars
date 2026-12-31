@@ -8,6 +8,14 @@ Make a book for home, a new city or a single neighborhood. Choose the spot on a 
 
 **Open it:** https://2sugars.benborne.net/
 
+## Two Sugars and Two Scoops
+
+Two Scoops is the sister site, for ice cream shops. It's the same app, not a copy: one shelf, one PIN, and a switch at the top between **Coffee** and **Ice cream**. Two Sugars opens at the plain address, and Two Scoops at https://2sugars.benborne.net/#/scoops.
+
+- Each side has its own books, ratings and totals. Coffee shops get beans and ice cream shops get cones, so a place that sells both can have some of each.
+- Every page and feature is shared, so **a change to one is a change to both**. Only five things differ: the words ([`js/sides.js`](js/sides.js)), what to search for (`SEARCH` in [`js/places.js`](js/places.js)), the ideas, the drawings ([`js/art.js`](js/art.js)) and the colors (the top of [`css/style.css`](css/style.css)). The tests check that both sides have the same parts.
+- An ice cream book's id starts with `scoops-`. That's the only difference in how it's stored.
+
 ## How it works
 
 - **Coffee shops** come from two free, open maps at once, because each knows places the other doesn't: [OpenStreetMap](https://www.openstreetmap.org/copyright), through Overpass, and [Overture Maps](https://overturemaps.org). No API key or account is needed. If one doesn't answer, the book says some shops may be missing and offers to look again.
@@ -44,7 +52,7 @@ In a [Supabase](https://supabase.com) database shared with other projects, in ta
 
 ## Add your own ideas
 
-Every idea is one line in [`js/ideas.js`](js/ideas.js). Copy a line and change the words.
+Every idea is one line in [`js/ideas.js`](js/ideas.js). Copy a line and change the words. Both sides use every idea. If yours mentions coffee, add an ice cream version with `scoops('Title', 'Text')`, as the ones there do.
 
 ## Run it on your computer
 

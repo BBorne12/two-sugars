@@ -1,4 +1,4 @@
-// Finds coffee shops and place names, with free services that need no key.
+// Finds coffee shops, ice cream shops and place names, with free services that need no key.
 // Shops come from two open maps at once, because each knows places the other doesn't:
 // OpenStreetMap (through Overpass) and Overture Maps. Place names come from Photon.
 import { placesAround } from './overture.js';
@@ -11,12 +11,43 @@ const OVERPASS = [
 const PHOTON = 'https://photon.komoot.io';
 const PLENTY = 150; // more than a book holds, so the closest ones are never cut off
 
-const CHAINS = /(?<!\p{L})(starbucks|dunkin|tim hortons?|costa( coffee)?|caff[eè] nero|pret a manger|peet'?s|dutch bros|mccaf[eé]|mcdonald'?s|caribou coffee|second cup|gloria jean'?s|coffee bean (&|and) tea leaf|7 ?brew|scooter'?s coffee|biggby|black rock (coffee|beverage)|krispy kreme|panera|einstein bros|bruegger'?s|the human bean|greggs|tully'?s|doutor|luckin|mcd|subway|7-eleven|aroma joe'?s|ziggi'?s|paris baguette|85°?c|capital one caf[eé])(?!\p{L})/iu;
 const NOT_COFFEE = /(?<!\p{L})(milk tea|hookah|shisha|vape|internet caf[eé]|cyber ?caf[eé]|smoothies?|juice|frozen yogurt|ice cream|gelato|cafeteria|canteen)(?!\p{L})/iu;
 const BOBA = /boba|bubble ?tea/i; // even when it sells coffee too
 const NOT_COFFEE_CUISINE = /bubble_tea|ice_cream|frozen_yogurt|juice|smoothie/i;
 const COFFEE = /coffee|espresso|roast|\bbrew|\bbeans?\b|java\b|kaff|kahv|koffie|kopi|barista|latte|mocha|\bperk|\bgrind|caf[eé]zinho|torrefa|torrefazione|r[oö]ster/i;
 const TEA = /\bteas?\b|tea ?(house|room|bar)|matcha|\bchai\b/i;
+const notCoffee = (name) => BOBA.test(name) || ((NOT_COFFEE.test(name) || TEA.test(name)) && !COFFEE.test(name));
+
+const ICE_CREAM = /ice ?cream|creamery|(?<!\p{L})scoops?(?!\p{L})|froyo|frozen yog|yogurter|custard|sorbet|sorvet|(?<!\p{L})(gelat(o|er|i(?!n))|helad|gelad(o|aria)|paleter|never[ií]a|eis(caf[eé]|diele))|shaved? ice|dairy queen/iu;
+const NOT_ICE_CREAM = /(?<!\p{L})(trucks?|catering|caterers?|wholesale|distribut\p{L}*|equipment|suppl(y|ies)|machines?|festival|associa\p{L}*|(reddy|twice the) ice)(?!\p{L})/iu;
+
+/**
+ * What to look for on each side.
+ * osm: OpenStreetMap filters. kinds: Overture's own labels. named: names worth a look whatever the label,
+ * as long as it's a kind of place that `could` be one. not: names that rule a place out.
+ */
+export const SEARCH = {
+  sugars: {
+    chains: /(?<!\p{L})(starbucks|dunkin|tim hortons?|costa( coffee)?|caff[eè] nero|pret a manger|peet'?s|dutch bros|mccaf[eé]|mcdonald'?s|caribou coffee|second cup|gloria jean'?s|coffee bean (&|and) tea leaf|7 ?brew|scooter'?s coffee|biggby|black rock (coffee|beverage)|krispy kreme|panera|einstein bros|bruegger'?s|the human bean|greggs|tully'?s|doutor|luckin|mcd|subway|7-eleven|aroma joe'?s|ziggi'?s|paris baguette|85°?c|capital one caf[eé])(?!\p{L})/iu,
+    osm: ['["amenity"="cafe"]', '["shop"="coffee"]', '["craft"="coffee_roaster"]', '["cuisine"~"coffee"]', '["amenity"]["name"~"coffee|espresso",i]', '["shop"]["name"~"coffee|espresso",i]'],
+    kinds: /^(coffee_shop|cafe|coffee_roastery)$/,
+    named: /coffee|espresso/i,
+    could: (kind, group) => kind === 'bookstore' || /food_and_drink/.test(group),
+    not: notCoffee,
+    notCuisine: (c) => NOT_COFFEE_CUISINE.test(c) && !/coffee/i.test(c),
+    veto: true, // if one map's name for it rules it out, it's out on both
+  },
+  scoops: {
+    chains: /(?<!\p{L})(baskin.?robbins|dairy queen|cold stone|h[aä]agen.?daz[sz]?|ben (&|and) jerry'?s|carvel|culver'?s|marble slab|maggie ?moo'?s|menchie'?s|yogurtland|pinkberry|sweet ?frog|tcby|rita'?s (italian|water) ice|bruster'?s|jeni'?s splendid|kilwins|dippin'? dots|freddy'?s frozen|andy'?s frozen custard|friendly'?s|oberweis|graeter'?s|handel'?s|orange leaf|red mango|braum'?s|good times burgers|kona ice|amorino|venchi|grom|llaollao|swensen'?s|nutrisa)(?!\p{L})/iu,
+    osm: ['["amenity"="ice_cream"]', '["shop"="ice_cream"]', '["cuisine"~"ice_cream|gelato|frozen_yogurt|frozen_custard"]', '["amenity"]["name"~"ice ?cream|froyo|frozen (yogurt|custard)|scoops|(^|[ -])(gelato|gelater|helader)",i]', '["shop"~"^(confectionery|pastry|bakery|chocolate)$"]["name"~"ice ?cream|creamery|(^|[ -])(gelato|gelater|helader)",i]'],
+    kinds: /^(ice_cream_shop|gelato_shop|frozen_yogurt_shop|shaved_ice_shop)$/,
+    named: ICE_CREAM,
+    could: (kind) => /^(dessert_shop|restaurant|fast_food_restaurant|italian_restaurant|cafe|coffee_shop|bakery|candy_store|chocolatier|bar|smoothie_juice_bar|bubble_tea_shop|food_stand|food_truck_stand)$/.test(kind),
+    not: (name) => NOT_ICE_CREAM.test(name),
+    notCuisine: () => false,
+    veto: false, // a shop may also have a truck
+  },
+};
 
 export function metersBetween(a, b) {
   const rad = (d) => (d * Math.PI) / 180;
@@ -36,12 +67,12 @@ const httpUrl = (u) => {
   }
 };
 const join = (parts, by = ' ') => parts.filter(Boolean).join(by);
-const notCoffee = (name) => BOBA.test(name) || ((NOT_COFFEE.test(name) || TEA.test(name)) && !COFFEE.test(name));
+const isChain = (name, look) => look.chains.test(name.replaceAll('’', "'"));
 
 // ---- OpenStreetMap ----
 
 /** Turn a raw Overpass element into the small shop object the app stores. */
-export function fromOverpass(el, center) {
+export function fromOverpass(el, center, look = SEARCH.sugars) {
   const t = el.tags || {};
   const lat = el.lat ?? el.center?.lat;
   const lon = el.lon ?? el.center?.lon;
@@ -57,10 +88,10 @@ export function fromOverpass(el, center) {
     hours: t.opening_hours || '',
     web: httpUrl(t.website || t['contact:website']),
     dist: metersBetween(center, { lat, lon }),
-    chain: Boolean(t['brand:wikidata']) || CHAINS.test(t.name),
+    chain: Boolean(t['brand:wikidata']) || isChain(t.name, look),
     skip:
-      notCoffee(about) ||
-      (NOT_COFFEE_CUISINE.test(t.cuisine || '') && !/coffee/i.test(t.cuisine || '')) ||
+      look.not(about) ||
+      look.notCuisine(t.cuisine || '') ||
       /^(vending_machine|office)$/.test(t.amenity || '') ||
       /^(private|no)$/.test(t.access || '') ||
       /^(closed|off)$/i.test(t.opening_hours || ''),
@@ -76,10 +107,9 @@ async function getJson(url, opts = {}, ms = 20000) {
   return r.json();
 }
 
-async function overpass(center, radius) {
+async function overpass(center, radius, look) {
   const at = `(around:${Math.round(radius)},${center.lat.toFixed(5)},${center.lon.toFixed(5)})`;
-  const kinds = ['["amenity"="cafe"]', '["shop"="coffee"]', '["craft"="coffee_roaster"]', '["cuisine"~"coffee"]', '["amenity"]["name"~"coffee|espresso",i]', '["shop"]["name"~"coffee|espresso",i]'];
-  const query = `[out:json][timeout:25];(${kinds.map((k) => `nwr${k}["name"]${at};`).join('')});out center tags;`;
+  const query = `[out:json][timeout:25];(${look.osm.map((k) => `nwr${k}["name"]${at};`).join('')});out center tags;`;
   let problem;
   // The main server turns people away for a moment when it's busy, so it gets a second chance.
   for (const [i, url] of [OVERPASS[0], ...OVERPASS].entries()) {
@@ -88,7 +118,7 @@ async function overpass(center, radius) {
       const data = await getJson(url, { method: 'POST', body: new URLSearchParams({ data: query }) }, 26000);
       // Overpass reports a timeout as a normal reply with a "remark" and missing results.
       if (data.remark && /error|timed out/i.test(data.remark)) throw new Error(data.remark);
-      return data.elements.map((e) => fromOverpass(e, center)).filter(Boolean);
+      return data.elements.map((e) => fromOverpass(e, center, look)).filter(Boolean);
     } catch (err) {
       problem = err;
       console.warn('Shop search failed, trying the next source.', url, err);
@@ -98,20 +128,18 @@ async function overpass(center, radius) {
 }
 
 /** Looks close by first, and only goes farther out if there aren't enough shops there. */
-async function fromStreetMap(center, radius) {
+async function fromStreetMap(center, radius, look) {
   const near = radius > 8000 ? 8000 : 2500;
   if (near < radius) {
-    const found = await overpass(center, near);
+    const found = await overpass(center, near, look);
     if (found.filter((s) => !s.skip && !s.chain).length >= PLENTY) return found;
   }
-  return overpass(center, radius);
+  return overpass(center, radius, look);
 }
 
 // ---- Overture ----
 
-const isCoffeeKind = (kind) => /^(coffee_shop|cafe|coffee_roastery)$/.test(kind);
-
-export function fromOverture({ lat, lon, kind, tags }, center) {
+export function fromOverture({ lat, lon, kind, tags }, center, look = SEARCH.sugars) {
   const list = (k) => {
     try {
       return JSON.parse(tags[k])[0] || {};
@@ -132,24 +160,25 @@ export function fromOverture({ lat, lon, kind, tags }, center) {
     hours: '',
     web: httpUrl(typeof site === 'string' ? site : ''),
     dist: metersBetween(center, { lat, lon }),
-    chain: CHAINS.test(name),
+    chain: isChain(name, look),
     skip:
-      notCoffee(name) ||
+      look.not(name) ||
       !(tags.confidence >= 0.5) || // Overture's own estimate that the place is real and still there
       (Boolean(tags.operating_status) && tags.operating_status !== 'open') ||
-      !(isCoffeeKind(kind) || kind === 'bookstore' || /food_and_drink/.test(tags.taxonomy || '')),
+      !(look.kinds.test(kind) || look.could(kind, tags.taxonomy || '')),
   };
 }
 
-async function fromOvertureMaps(center, radius) {
-  const want = (name, kind) => isCoffeeKind(kind) || /coffee|espresso/i.test(name);
-  const enough = (places, meters) => places.map((p) => fromOverture(p, center)).filter((s) => !s.skip && !s.chain && s.dist <= meters).length >= PLENTY;
-  return (await placesAround(center, radius, want, enough)).map((p) => fromOverture(p, center)).filter((s) => s.id && s.name);
+async function fromOvertureMaps(center, radius, look) {
+  const want = (name, kind) => look.kinds.test(kind) || look.named.test(name);
+  const read = (p) => fromOverture(p, center, look);
+  const enough = (places, meters) => places.map(read).filter((s) => !s.skip && !s.chain && s.dist <= meters).length >= PLENTY;
+  return (await placesAround(center, radius, want, enough)).map(read).filter((s) => s.id && s.name);
 }
 
 // ---- Putting the two together ----
 
-const EXTRA_WORDS = /^(the|and|y|e|et|coffee|coffees|cafe|cafes|caffe|co|company|shop|store|house|coffeehouse|coffeeshop|bar|roaster|roasters|roastery|roasting|roasted|espresso|llc|inc)$/;
+const EXTRA_WORDS = /^(the|and|y|e|et|coffee|coffees|cafe|cafes|caffe|co|company|shop|store|house|coffeehouse|coffeeshop|bar|roaster|roasters|roastery|roasting|roasted|espresso|ice|cream|icecream|creamery|gelato|gelateria|heladeria|parlou?r|llc|inc)$/;
 /** "The Brown Dog Coffee Co." and "Brown Dog Coffee Company" both become "brown dog". */
 export function coreName(name) {
   if (!cores.has(name)) cores.set(name, shorten(name));
@@ -167,7 +196,7 @@ export function samePlace(a, b) {
   const apart = metersBetween(a, b);
   if (apart > 300) return false;
   const [x, y] = [coreName(a.name), coreName(b.name)];
-  if (x === y) return apart <= (a.chain || b.chain ? 60 : 300); // chains really do open two on one block
+  if (x === y || x.replaceAll(' ', '') === y.replaceAll(' ', '')) return apart <= (a.chain || b.chain ? 60 : 300); // chains really do open two on one block
   const [short, long] = x.length < y.length ? [x, y] : [y, x];
   return short.length >= 4 && long.startsWith(`${short} `) && apart <= 150;
 }
@@ -187,15 +216,16 @@ export function combine(...lists) {
 }
 
 /**
- * The coffee shops within `radius` meters of `center`, closest first.
+ * The coffee shops, or ice cream shops, within `radius` meters of `center`, closest first.
  * `partial` is true if one of the two maps didn't answer, so some shops may be missing.
  */
-export async function findShops(center, radius) {
-  const answers = await Promise.allSettled([within(30000, fromStreetMap(center, radius)), within(45000, fromOvertureMaps(center, radius))]);
+export async function findShops(center, radius, side) {
+  const look = SEARCH[side];
+  const answers = await Promise.allSettled([within(30000, fromStreetMap(center, radius, look)), within(45000, fromOvertureMaps(center, radius, look))]);
   const [osm, overture] = answers.map((a) => (a.status === 'fulfilled' ? a.value : (console.warn('Shop search:', a.reason), null)));
   if (!osm && !overture) throw new Error('No shop search answered.');
-  // Drop what isn't a coffee shop only after matching, so a "no" from one map counts for both.
-  const no = [...(osm || []), ...(overture || [])].filter((s) => s.skip && notCoffee(s.name));
+  // Drop what isn't a shop only after matching, so a "no" from one map can count for both.
+  const no = look.veto ? [...(osm || []), ...(overture || [])].filter((s) => s.skip && look.not(s.name)) : [];
   const shops = combine((osm || []).filter((s) => !s.skip), (overture || []).filter((s) => !s.skip));
   return { partial: !osm || !overture, shops: shops.filter((s) => s.dist <= radius && !no.some((n) => samePlace(n, s))) };
 }
