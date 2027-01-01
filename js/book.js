@@ -172,6 +172,7 @@ const cleanShop = (s) => ({
   out: s?.out === true,
   check: CHECKS.includes(s?.check) ? s.check : '',
   beans: pair(s?.beans, bean),
+  ...(num(s?.scratched, 0, 9999) >= 1 && { scratched: Math.floor(num(s.scratched, 0, 9999)) }), // how many ideas you've uncovered here
   at: num(s?.at, 0, 1e14),
   visits: onePer(list(s?.visits).slice(0, 200).map(cleanVisit)).sort((a, b) => order(a.date, b.date) || order(a.id, b.id)),
 });
@@ -260,6 +261,7 @@ function mergeShop(base, mine, theirs) {
     ...changed(facts(b), facts(mine), facts(theirs), facts(theirs)),
     ...changed(status(b), status(mine), status(theirs), status(newer)),
     beans: [0, 1].map((i) => changed(b.beans[i], mine.beans[i], theirs.beans[i], newer.beans[i])),
+    scratched: Math.max(mine.scratched || 0, theirs.scratched || 0), // only ever goes up, so an older version of the app can't lose it
     at: newer.at,
     visits: mergeVisits(b.visits, mine.visits, theirs.visits),
   };
@@ -353,5 +355,5 @@ export function forLink(book) {
   const shops = book.shops.filter((s) => !whyHidden(book, s, tried(s))).sort((a, b) => tried(b) - tried(a)).slice(0, 40);
   if (!shops.length) shops.push(book.shops[0]);
   const middle = (k) => +mean(shops.map((s) => s[k])).toFixed(3);
-  return cleanBook({ ...book, whole: false, checked: 0, lat: middle('lat'), lon: middle('lon'), shops });
+  return cleanBook({ ...book, whole: false, checked: 0, lat: middle('lat'), lon: middle('lon'), shops: shops.map((s) => ({ ...s, scratched: 0 })) });
 }

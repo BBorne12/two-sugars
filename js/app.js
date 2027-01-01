@@ -6,7 +6,8 @@ import * as store from './store.js';
 import * as cloud from './cloud.js';
 import { makeSync } from './sync.js';
 import { areaMap, shopsMap } from './map.js';
-import { COVERS, coverArt, dish, icon, logo, mark, tableScene } from './art.js';
+import { COVERS, coverArt, dish, foil, icon, logo, mark, tableScene } from './art.js';
+import { scratchPanel } from './scratch.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
@@ -14,7 +15,8 @@ const state = store.load();
 const ui = {
   side: MAIN, // coffee, ice cream, pizza or burgers: see sides.js
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
-  sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
+  sort: 'near', find: '', all: '', here: null, // how you're looking at a book
+  another: '', foil: null, // the address of the shop you want another idea for, and the panel you're scratching
   map: null, urls: [], drawn: '', status: '',
   build: null, // makes the book from the last search
   checking: '', checked: new Map(), // the book we're checking for closed shops, and when we last tried each one
@@ -396,7 +398,8 @@ function shopView(book, shop) {
   const names = people(book);
   const whose = ours(book) ? 'Our' : 'Their';
   const why = whyHidden(book, shop, tried(record));
-  const idea = ideaFor(shop.id, names, ui.ideas[shop.id], ui.side);
+  const covered = underFoil(shop);
+  const idea = ideaFor(shop.id, names, scratched(shop) - (covered ? 0 : 1), ui.side);
   const go = directions(book, shop);
   const hours = niceHours(shop.hours);
   const fromHere = ui.sort === 'here' && ui.here;
@@ -413,8 +416,9 @@ function shopView(book, shop) {
     ${rating}`;
   const right = `<div class="visits-top"><h2>${whose} visits</h2><button data-act="visit">Add a visit</button></div>
     ${record.visits.length ? record.visits.map((v, i) => visitCard(v, i, names)).join('') : '<p class="small">Nothing here yet. After you’ve been, add what you had, what you loved and a photo or two.</p>'}
-    <div class="idea"><p class="tag">${icon(idea.mood)}If you feel like it</p><h2>${esc(idea.title)}</h2><p>${esc(idea.text)}</p>${idea.bring ? `<p class="bring">${icon('bag')}Bring ${esc(idea.bring)}</p>` : ''}
-      <button class="textbtn" data-act="next-idea">Another idea</button></div>
+    <div class="idea"><p class="tag">${icon(idea.mood)}If you feel like it</p>
+      <div class="scratch"><div ${covered ? 'inert aria-hidden="true"' : ''}><h2 id="idea" tabindex="-1">${esc(idea.title)}</h2><p>${esc(idea.text)}</p>${idea.bring ? `<p class="bring">${icon('bag')}Bring ${esc(idea.bring)}</p>` : ''}</div>${covered ? '<canvas class="foil" aria-hidden="true"></canvas>' : ''}</div>
+      ${covered ? '<button class="textbtn" data-act="show-idea">Just show the idea</button>' : '<button class="textbtn" data-act="next-idea">Another idea</button>'}</div>
     ${why ? '' : `<div class="leave"><h2>Not worth another trip?</h2><div class="row"><button class="quiet" data-act="closed">Closed for good</button><button class="quiet" data-act="take-out">Not for us</button></div>
       <p class="small">“Closed for good” takes it off the list in all your books. “Not for us” takes it out of this one.</p></div>`}`;
   const notice = why && `<div class="notice"><p>${OFF[why][0]}</p><button data-act="put-back" data-id="${shop.id}">${OFF[why][1]}</button></div>`;
@@ -422,6 +426,33 @@ function shopView(book, shop) {
   return `<section class="wrap"><p class="crumb"><a href="#/book/${book.id}">Back to ${esc(book.label)}</a></p>
     ${notice}
     <div class="spread" style="--bg:${c.bg}">${editing ? visitForm(shop, names) : `<div class="side">${left}</div><div class="side">${right}</div>`}</div></section>`;
+}
+
+/** How many ideas you've scratched off at this shop. The last one stays uncovered until you ask for another. */
+const scratched = (shop) => Math.max(...copies(shop).map((c) => c.shop.scratched || 0));
+const underFoil = (shop) => !scratched(shop) || ui.another === location.hash;
+
+/** Put the foil on. If the page was only redrawn, it's the same foil, with what you've scratched so far. */
+function layFoil(shop) {
+  const canvas = $('.foil');
+  const key = canvas && `${location.hash} ${scratched(shop)}`;
+  if (!canvas) ui.foil = null;
+  else if (ui.foil?.key === key) canvas.replaceWith(ui.foil.canvas);
+  else {
+    ui.foil = { key, canvas };
+    scratchPanel(canvas, { label: 'Scratch for an idea', pattern: foil(ui.side), onReveal: () => showIdea(shop) });
+  }
+}
+/** Kept with the book, so it's uncovered on both your phones. */
+function showIdea(shop) {
+  if (!underFoil(shop)) return; // the button, tapped just as the last of the foil goes
+  const n = scratched(shop) + 1;
+  for (const c of copies(shop)) c.shop.scratched = n;
+  ui.another = '';
+  save();
+  const { canvas } = ui.foil;
+  canvas.classList.add('gone');
+  setTimeout(() => canvas.isConnected && render({ keepScroll: true }), 400); // once it has faded
 }
 
 function visitCard(v, i, names) {
@@ -630,6 +661,7 @@ async function render({ keepScroll = false } = {}) {
     scrollTo(0, 0);
     $('h1', app)?.focus({ preventScroll: true });
   }
+  if (shop) layFoil(shop);
   showPhotos();
   drawMap();
   if ($('#couples')) loadCouples();
@@ -908,11 +940,15 @@ const actions = {
     render({ keepScroll: true });
     toast(`${shop.name} is on your list.`);
   },
-  'next-idea'() {
-    const { shop } = current();
-    ui.ideas[shop.id] = (ui.ideas[shop.id] || 0) + 1;
+  'show-idea'() {
+    showIdea(current().shop);
     render({ keepScroll: true });
-    $('[data-act=next-idea]').focus({ preventScroll: true });
+    $('#idea').focus({ preventScroll: true });
+  },
+  'next-idea'() {
+    ui.another = location.hash;
+    render({ keepScroll: true });
+    $('[data-act=show-idea]').focus({ preventScroll: true });
   },
   /** Tap a bean, cone, slice or burger to rate. Tap your rating again to clear it. */
   rate(btn) {
@@ -1307,7 +1343,7 @@ function drawPrints() {
 function refresh() {
   const { kind, sid } = current();
   const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea');
-  if (ui.editing || typing || $('#ask').open || ['new', 'pin', 'join', 'invite', 'try', 'ask'].includes(kind) || sid === 'add') return;
+  if (ui.editing || typing || $('#ask').open || $('.foil[data-busy]') || ['new', 'pin', 'join', 'invite', 'try', 'ask'].includes(kind) || sid === 'add') return;
   if (ui.drawn !== snapshot()) render({ keepScroll: true });
 }
 

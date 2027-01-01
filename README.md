@@ -4,7 +4,7 @@
 
 A book for two of the coffee shops around you: find them, try them, and keep what you loved.
 
-Make a book for home, a new city or a single neighborhood. Choose the spot on a map and how far you'll go, on foot or by car, and the book fills with the coffee shops there, closest first. Each shop has directions, up to five beans from each of you, and your visits: the date, photos, what you had and what you enjoyed. If you'd like something to do while you're there, it suggests an idea.
+Make a book for home, a new city or a single neighborhood. Choose the spot on a map and how far you'll go, on foot or by car, and the book fills with the coffee shops there, closest first. Each shop has directions, up to five beans from each of you, and your visits: the date, photos, what you had and what you enjoyed. If you'd like something to do while you're there, scratch off an idea. It's always optional.
 
 **Open it:** https://2sugars.benborne.net/
 
@@ -28,7 +28,7 @@ Only five things differ from side to side. To add one, give each of them an entr
 1. The words: `SIDES` in [`js/sides.js`](js/sides.js). The key you choose, such as `slices`, goes in the address and at the start of its books' ids.
 2. What to look for: `SEARCH` in [`js/places.js`](js/places.js).
 3. The drawings: `COVERS`, `ART`, `SCENE` and `SHAPES` in [`js/art.js`](js/art.js).
-4. The colors: the top of [`css/style.css`](css/style.css), and the rating marks under "What you rate with".
+4. The colors: the top of [`css/style.css`](css/style.css), with `--foil` for the scratch-off foil, and the rating marks under "What you rate with".
 5. The ideas: any in [`js/ideas.js`](js/ideas.js) that don't fit need new words.
 
 Nothing changes in the database. `npm test` says what's missing.
@@ -84,7 +84,11 @@ In a [Supabase](https://supabase.com) database shared with other projects, in ta
 - Two emails are sent, both by [`supabase/functions/two-sugars`](supabase/functions/two-sugars/index.ts) through [Resend](https://resend.com): the request to the host, and the invite to whoever asked. The top of that file lists its settings.
 - For a copy of your own, use "Save a backup" on the "Us" page once or twice a year.
 
-## Add your own ideas
+## Ideas to scratch off
+
+Every shop's page has an idea for the two of you, under scratch-off foil. Scratch it, tap “Just show the idea”, or leave it. What you've scratched off stays uncovered on both your phones, and “Another idea” brings a new one under new foil. A finger moving up or down over the foil scrolls the page, and sideways scratches it: see [`js/scratch.js`](js/scratch.js).
+
+### Add your own
 
 Every idea is one line in [`js/ideas.js`](js/ideas.js). Copy a line and change the words. Every side uses every idea. If yours mentions coffee, say it again for the others with `scoops('Title', 'Text')`, `slices(…)` and `patties(…)`, or `meal(…)` for pizza and burgers together, as the ones there do.
 

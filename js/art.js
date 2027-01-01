@@ -286,5 +286,9 @@ const SHAPES = {
   slices: '<path class="a" d="M4.800 9.500L15 28.600Q16 30.300 17 28.600L27.200 9.500Q16 3.800 4.800 9.500Z"/><path class="c" d="M3.600 9.700Q2.600 7.200 5 6Q16 .700 27 6Q29.400 7.200 28.400 9.700Q27.600 11.300 25.700 10.500Q16 6.300 6.300 10.500Q4.400 11.300 3.600 9.700Z"/><g class="b"><circle cx="12.200" cy="14" r="2.100"/><circle cx="19.600" cy="14.600" r="2.100"/><circle cx="15.800" cy="21" r="1.900"/></g>',
   patties: '<path class="a" d="M4 12.200C4 5.800 9.500 3 16 3S28 5.800 28 12.200Z"/><path class="a" d="M4 24.800H28Q28 29.500 23.500 29.500H8.500Q4 29.500 4 24.800Z"/><path class="b" d="M3.700 18.500H28.300"/><path class="c" d="M4.500 15.400H27.500M4.500 21.600H27.500"/>',
 };
+/** The picture that repeats across a side's scratch-off foil. It's used on its own, so it brings its own colors. */
+export const foil = (side) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="68" height="68" viewBox="0 0 68 68"><style>.a,.b,.c{fill:none;stroke:#fff;stroke-opacity:.5;stroke-width:1.700;stroke-linecap:round;stroke-linejoin:round}</style>
+    <g transform="translate(4 3) rotate(-10 16 16) scale(.85)">${SHAPES[side]}</g><g transform="translate(38 37) rotate(14 16 16) scale(.85)">${SHAPES[side]}</g></svg>`;
 export const mark = (side) => `<svg class="mark ${side}" viewBox="0 0 32 32" aria-hidden="true">${SHAPES[side]}</svg>`;
 const markShape = (side, on) => `<g class="mark ${side}${on ? ' on' : ' off'}">${SHAPES[side]}</g>`;

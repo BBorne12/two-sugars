@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { IDEAS, MOODS, ideaFor } from '../js/ideas.js';
 import { COVER_IDS, addOwn, average, cleanBook, forLink, freshen, gather, makeBook, mergeBooks, pickShops, say, tally, whyHidden } from '../js/book.js';
 import { SEARCH, combine, coreName, doorway, dropBulk, firstAnswer, fromOverpass, fromOverture, metersBetween, samePlace, sift, tellsOpen, vouchers } from '../js/places.js';
 import { MAIN, SIDES, home, sideNamed, sideOf } from '../js/sides.js';
-import { COVERS, coverArt, logo, mark, tableScene } from '../js/art.js';
+import { COVERS, coverArt, foil, logo, mark, tableScene } from '../js/art.js';
+import { wear } from '../js/scratch.js';
 import { squaresAround, tileId } from '../js/overture.js';
 import { addBook, packBook, unpackBook } from '../js/store.js';
 
@@ -43,7 +44,7 @@ test('every side has all the same parts', () => {
   }
   for (const side of sides) {
     assert.deepEqual(Object.keys(COVERS[side]), COVER_IDS);
-    for (const art of [logo(side), mark(side), tableScene(side), ...COVER_IDS.map((id) => coverArt(id, side))]) assert.doesNotMatch(art, /undefined|NaN/, side);
+    for (const art of [logo(side), mark(side), foil(side), tableScene(side), ...COVER_IDS.map((id) => coverArt(id, side))]) assert.doesNotMatch(art, /undefined|NaN/, side);
   }
 });
 
@@ -409,6 +410,45 @@ test('a phone on the older version doesn’t undo what’s closed or left out', 
   Object.assign(theirs.shops[0], { beans: [3, 0], at: 70 });
   const m = mergeBooks(base, mine, theirs);
   assert.deepEqual([find(m, 'n2').check, find(m, 'n40').check, find(m, 'n0').beans, m.checked], ['closed', 'unsure', [3, 0], 1000]);
+});
+
+test('an idea you scratched off stays uncovered, on both phones', () => {
+  const base = make();
+  assert.equal('scratched' in base.shops[0], false, 'books from before this don’t change, so there’s nothing new to send');
+  const [mine, theirs] = [structuredClone(base), structuredClone(base)];
+  find(mine, 'n1').scratched = 2;
+  find(theirs, 'n1').scratched = 1;
+  find(theirs, 'n2').scratched = 1;
+  for (const merged of [mergeBooks(base, mine, theirs), mergeBooks(base, theirs, mine), mergeBooks(null, mine, theirs)])
+    assert.deepEqual(['n1', 'n2', 'n3'].map((id) => find(merged, id).scratched), [2, 1, undefined]);
+  // A phone on the older version drops it, and sends the book back without it.
+  const old = structuredClone(mine);
+  for (const s of old.shops) delete s.scratched;
+  old.shops[0].beans = [5, 0];
+  const merged = mergeBooks(mine, mine, old);
+  assert.deepEqual([find(merged, 'n1').scratched, merged.shops[0].beans], [2, [5, 0]]);
+  assert.ok(forLink(mine).shops.every((s) => !s.scratched), 'a friend gets to scratch their own');
+  for (const bad of [-1, 0, 0.5, '3', null, NaN]) assert.equal('scratched' in cleanBook({ ...base, shops: [{ ...base.shops[0], scratched: bad }] }).shops[0], false, String(bad));
+});
+
+test('the foil falls away once enough of it is scratched, not before', () => {
+  const panel = wear(300, 200);
+  const swipe = (y) => panel.rub({ x: 0, y }, { x: 300, y }, 44);
+  assert.equal(panel.share(), 0);
+  panel.rub({ x: 150, y: 100 }, { x: 150, y: 100 }, 44);
+  assert.ok(panel.share() > 0 && panel.share() < 0.05, 'one dab');
+  swipe(20);
+  const once = panel.share();
+  swipe(20);
+  assert.equal(panel.share(), once, 'the same place again changes nothing');
+  swipe(100);
+  swipe(180);
+  assert.ok(once > 0.15 && once < 0.3 && panel.share() > 0.55 && panel.share() < 0.8, `${once}, ${panel.share()}`);
+});
+
+test('the app opens without a signal: every script is kept on the phone', () => {
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  for (const f of readdirSync(new URL('../js/', import.meta.url))) assert.ok(sw.includes(`'js/${f}'`), f);
 });
 
 test('a shop you vouched for can still be not for you, one book at a time', () => {

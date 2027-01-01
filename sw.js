@@ -1,6 +1,6 @@
 // Lets the app open without a signal. Always prefers the newest version when online.
-const CACHE = 'two-sugars-9';
-const FILES = ['./', 'css/style.css', 'js/app.js', 'js/art.js', 'js/book.js', 'js/cloud.js', 'js/config.js', 'js/ideas.js', 'js/map.js', 'js/overture.js', 'js/places.js', 'js/sides.js', 'js/store.js', 'js/sync.js', 'manifest.webmanifest', 'icons/icon.svg'];
+const CACHE = 'two-sugars-10';
+const FILES = ['./', 'css/style.css', 'js/app.js', 'js/art.js', 'js/book.js', 'js/cloud.js', 'js/config.js', 'js/ideas.js', 'js/map.js', 'js/overture.js', 'js/places.js', 'js/scratch.js', 'js/sides.js', 'js/store.js', 'js/sync.js', 'manifest.webmanifest', 'icons/icon.svg'];
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 
 self.addEventListener('install', (e) => {
