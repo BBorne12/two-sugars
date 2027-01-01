@@ -1,8 +1,8 @@
-:root {
+/* The colors. Coffee's are the app's own; the other sides each bring theirs. */
+:root, [data-side=sugars] {
   color-scheme: light;
   --milk: #fbcdd2;
   --foam: #ffe9ea;
-  --paper: #fff;
   --ink: #2a0f12;
   --soft: #6d4448;
   --line: #efc3c8;
@@ -32,6 +32,38 @@
   --main: #0d6b5e;
   --main-deep: #084c42;
   --tried: #a24f16;
+}
+/* Two Slices: a pizzeria's blue awning and tomato sauce */
+[data-side=slices] {
+  --milk: #cfe1f6;
+  --foam: #e8f1fc;
+  --ink: #1a1f36;
+  --soft: #48546e;
+  --line: #adc8e8;
+  --edge: #6285b3;
+  --pages: #8fb1d8;
+  --fold: #e0ebf8;
+  --faint: #5b6983;
+  --on-ink: #dce8f8;
+  --main: #1f4f9e;
+  --main-deep: #153a77;
+  --tried: #b32f15;
+}
+/* Two Patties: mustard, and a bun off the grill */
+[data-side=patties] {
+  --milk: #ffe08f;
+  --foam: #fff2cb;
+  --ink: #2b1508;
+  --soft: #664a26;
+  --line: #f0cc6a;
+  --edge: #a37a22;
+  --pages: #dcb150;
+  --fold: #fbf0cf;
+  --faint: #77602f;
+  --on-ink: #fbe7b8;
+  --main: #9a3412;
+  --main-deep: #74240a;
+  --tried: #3f6a1f;
 }
 * { box-sizing: border-box; min-width: 0; }
 html { -webkit-text-size-adjust: 100%; }
@@ -94,7 +126,8 @@ legend { font-family: var(--display); font-size: 23px; padding: 0; margin-bottom
 /* Header and footer */
 #top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px var(--gutter); }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
-.brand span { font-size: 22px; white-space: nowrap; }
+.brand .logo { width: 50px; height: 34px; flex: none; }
+.brand span { font-size: 25px; white-space: nowrap; }
 .brand small { display: block; margin-top: 3px; font: 500 13.5px/1.2 Figtree, system-ui, sans-serif; color: var(--soft); }
 body:has(.hero) .brand small { display: none; } /* it is the headline there */
 .menu { display: flex; gap: 4px; }
@@ -122,6 +155,20 @@ footer a { color: #fff; }
 .names { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: end; margin-top: 26px; }
 .names .problem { grid-column: 1 / -1; margin: 0; }
 .names button { grid-column: 1 / -1; min-height: 54px; font-size: 18px; }
+
+/* The other things Two Sugars can find. Each card has its own side's colors. */
+.own-name { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; font-size: 16px; color: var(--soft); }
+.own-name .logo { width: 56px; height: 38px; flex: none; }
+.own-name b { display: block; font: 400 24px/1.1 var(--display); color: var(--ink); }
+.offers { padding-top: 0; }
+.hero + .offers { max-width: 1320px; padding-top: 30px; }
+.offers h2 { margin-bottom: 14px; }
+.offers ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.offer { display: flex; align-items: center; gap: 16px; height: 100%; padding: 14px 18px 14px 14px; border-radius: 16px; background: var(--milk); color: var(--ink); text-decoration: none; font-size: 15.5px; line-height: 1.35; box-shadow: 0 0 0 3px #fff; }
+.offer:hover { background: var(--line); }
+.offer svg { width: 84px; height: 84px; flex: none; }
+.offer b { display: block; margin-bottom: 3px; font: 400 21px/1.1 var(--display); }
+.offer small { display: block; margin-top: 2px; font-size: 14.5px; color: var(--soft); }
 
 /* Shelf */
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(212px, 44%), 1fr)); gap: 28px 26px; margin: 24px 0 44px; }
@@ -283,7 +330,7 @@ li.small { padding: 14px 18px; }
 .logform label { margin-bottom: 14px; }
 .logform label.shot { margin: 0; }
 
-/* Beans and cones */
+/* What you rate with: beans, cones, slices and burgers */
 .mark { width: 30px; height: 30px; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .mark .a, .mark .c { fill: #fff; stroke: var(--edge); }
 .mark .b { fill: none; stroke: var(--edge); }
@@ -292,6 +339,12 @@ li.small { padding: 14px 18px; }
 .on .scoops .a, .scoops.on .a { fill: #f08ea2; stroke: #c9506c; }
 .on .scoops .c, .scoops.on .c { fill: #e9ad63; stroke: #a8611f; }
 .on .scoops .b, .scoops.on .b { stroke: #a8611f; }
+.on .slices .a, .slices.on .a { fill: #ffcf5e; stroke: #c77a2c; }
+.on .slices .b, .slices.on .b { fill: #cf4130; stroke: #a8261a; }
+.on .slices .c, .slices.on .c { fill: #e8a552; stroke: #a85f1c; }
+.on .patties .a, .patties.on .a { fill: #e39a4a; stroke: #a85f1c; }
+.on .patties .b, .patties.on .b { stroke: #f2a516; }
+.on .patties .c, .patties.on .c { stroke: #5d2b14; }
 .marks { display: inline-flex; gap: 1px; }
 .marks .mark { width: 20px; height: 20px; }
 .person { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; padding: 6px 0; border-top: 1.5px solid var(--line); }
@@ -338,10 +391,13 @@ dialog::backdrop { background: rgb(42 15 18 / .55); }
 dialog p { font-size: 18px; }
 dialog .row { justify-content: flex-end; }
 
-@media (max-width: 760px) {
+@media (max-width: 960px) {
   #top { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .switch { grid-area: 2 / 1 / auto / span 2; width: 100%; }
   .menu { grid-area: 1 / 2; }
+}
+@media (max-width: 760px) {
+  .offers ul { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .hero { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .hero-art { order: -1; min-height: 0; height: min(40dvh, 340px); }
   .hero-text { padding: 26px var(--gutter) 40px; justify-self: stretch; max-width: none; }
@@ -363,7 +419,11 @@ dialog .row { justify-content: flex-end; }
 @media (max-width: 480px) {
   #top { gap: 12px 6px; }
   .brand { gap: 8px; }
-  .brand span { font-size: 19px; }
+  .brand .logo { width: 42px; height: 29px; }
+  .brand span { font-size: 20px; }
+  .switch { border-radius: 18px; }
+  .switch a { flex: 1 1 0; flex-direction: column; gap: 3px; padding: 7px 2px 6px; border-radius: 14px; font-size: 14px; line-height: 1.2; }
+  .switch .mark { width: 24px; height: 24px; }
   .brand small { font-size: 12.5px; white-space: normal; }
   .menu a { padding-inline: 9px; }
   .pick span { padding: 12px 14px; }

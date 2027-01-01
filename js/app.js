@@ -1,4 +1,4 @@
-import { SIDES, sideOf } from './sides.js';
+import { MAIN, SIDES, home, sideNamed, sideOf } from './sides.js';
 import { ideaFor } from './ideas.js';
 import { BOOK_SIZE, MAX_PHOTOS, addOwn, average, cleanVisit, freshen, gather, isWalk, makeBook, mergeVisit, newId, photosIn, say, seats, tally, tried, whyHidden } from './book.js';
 import { findShops, metersBetween, searchPlaces, townAt, whereAmI } from './places.js';
@@ -12,7 +12,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const state = store.load();
 const ui = {
-  side: 'sugars', // coffee or ice cream: see sides.js
+  side: MAIN, // coffee, ice cream, pizza or burgers: see sides.js
   editing: '', base: null, photos: [], fresh: new Map(), adding: null, saving: false, // the visit form
   sort: 'near', find: '', all: '', here: null, ideas: {}, // how you're looking at a book
   map: null, urls: [], drawn: '', status: '',
@@ -91,19 +91,21 @@ const onApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
 const ours = (book) => Boolean(seats(book, state.names || []));
 /** The two people a book is about: you, or whoever sent it. */
 const people = (book) => (ours(book) ? state.names : book.names);
-/** Coffee books and ice cream books are kept apart, so a place that sells both gets beans in one and cones in the other. */
+/** Each side's books are kept apart, so a place that does both coffee and ice cream gets beans in one and cones in the other. */
 const onSide = (side = ui.side) => live().filter((b) => sideOf(b) === side);
 const booksOf = (book) => (ours(book) ? onSide(sideOf(book)).filter(ours) : [book]);
 const records = (book) => (book && !ours(book) ? gather([book], book.names) : gather(onSide(book && sideOf(book)), state.names || []));
 /** Why a shop is off the list, or blank if it's on it. */
 const hidden = (book, s, seen) => whyHidden(book, s, tried(seen.get(s.id)));
 const inView = (book, seen = records(book)) => book.shops.filter((s) => !hidden(book, s, seen));
-/** Your books on both sides, because a shop that closed is closed for coffee and ice cream alike. */
+/** Your books on every side, because a shop that closed is closed for coffee and ice cream alike. */
 const allOf = (book) => (ours(book) ? state.books.filter(ours) : [book]);
 const shopsOf = (books) => books.flatMap((b) => b.shops);
 /** Distances run from the middle of the book, or from you once you've asked for that. */
 const awayFrom = (book, s) => metersBetween(ui.sort === 'here' && ui.here ? ui.here : book, s);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "shop" for coffee and ice cream, "place" for pizza and burgers. */
+const spot = (side = ui.side) => SIDES[side].spot;
 
 let toastTimer;
 function toast(text) {
@@ -128,29 +130,39 @@ function ask(text, yes, words = null) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes' && (words === null || box.value.trim())), { once: true }));
 }
 
-/** The rating as a row of beans or cones. */
+/** The rating as a row of beans, cones, slices or burgers. */
 const marks = (n, label) =>
   `<span class="marks" role="img" aria-label="${esc(label)}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= Math.round(n) ? 'on' : ''}">${mark(ui.side)}</i>`).join('')}</span>`;
 
 // ---- Views ----
 
+/** Two Sugars is at the top of every page. Under it are the things it can find. */
 function header() {
-  const w = words();
-  $('#top').innerHTML = `<a class="brand" href="${w.home}">${logo(ui.side)}<span>${w.name} <small>${w.tagline}</small></span></a>
-    <nav class="switch" aria-label="Switch between Two Sugars and Two Scoops">${Object.entries(SIDES).map(([id, s]) => `<a href="${s.home}"${id === ui.side ? ' aria-current="true"' : ''}><i class="on">${mark(id)}</i>${s.tab}</a>`).join('')}</nav>
-    ${state.names ? `<nav class="menu" aria-label="Menu"><a href="${w.new}">New book</a><a href="#/us">Us</a></nav>` : ''}`;
+  const main = SIDES[MAIN];
+  $('#top').innerHTML = `<a class="brand" href="${home(MAIN)}">${logo(MAIN)}<span>${main.name} <small>${main.tagline}</small></span></a>
+    <nav class="switch" aria-label="What to look for">${Object.entries(SIDES).map(([id, s]) => `<a href="${home(id)}"${id === ui.side ? ' aria-current="true"' : ''}><i class="on">${mark(id)}</i>${s.tab}</a>`).join('')}</nav>
+    ${state.names ? `<nav class="menu" aria-label="Menu"><a href="${home(ui.side, 'new')}">New book</a><a href="#/us">Us</a></nav>` : ''}`;
 }
+
+/** On the sides Two Sugars offers, their own name goes above the heading. */
+const ownName = () => (ui.side === MAIN ? '' : `<p class="own-name">${logo(ui.side)}<span><b>${words().name}</b> from ${SIDES[MAIN].name}</span></p>`);
+/** Cards for everything else Two Sugars can find. */
+const offers = () => `<section class="wrap offers"><h2>${ui.side === MAIN ? 'Also' : 'More'} from ${SIDES[MAIN].name}</h2>
+    <ul>${Object.entries(SIDES).filter(([id]) => id !== ui.side).map(([id, s]) => {
+      const n = onSide(id).length;
+      return `<li><a class="offer" data-side="${id}" href="${home(id)}"><svg viewBox="0 0 100 100" aria-hidden="true">${dish(id, 48, 47, 44, { turn: 24 })}</svg><span><b>${s.name}</b>Find ${s.shop}s${n ? `<small>${plural(n, 'book')} so far</small>` : ''}</span></a></li>`;
+    }).join('')}</ul></section>`;
 
 function hero(form, small) {
   return `<section class="hero">
     <div class="hero-text">
-      <h1 tabindex="-1">${words().tagline}</h1>
+      ${ownName()}<h1 tabindex="-1">${words().tagline}</h1>
       <p>${words().about}</p>
       ${form}
       <p class="small">${small}</p>
     </div>
     <div class="hero-art">${tableScene(ui.side)}</div>
-  </section>`;
+  </section>${offers()}`;
 }
 const nameBoxes = ([a, b] = ['', '']) => `<label for="name-a">Your name<input id="name-a" name="a" maxlength="30" autocomplete="given-name" value="${esc(a)}" required></label>
         <label for="name-b">Your partner’s name<input id="name-b" name="b" maxlength="30" autocomplete="off" value="${esc(b)}" required></label>`;
@@ -159,7 +171,7 @@ const pinBox = (label = 'PIN') => `<label for="pin">${label}<input id="pin" name
 const PROBLEM = '<p id="problem" class="problem" role="alert"></p>';
 
 const tryIt = () => hero(`<form id="names-form" class="names">${nameBoxes()}<button>Start our shelf</button></form>`,
-  cloud.cloudReady ? `This shelf will stay on this device only. <a href="${words().home}">Sign in to a shared shelf instead</a>` : 'Did your partner send you a book? <a href="#/us">Open their link</a>');
+  cloud.cloudReady ? `This shelf will stay on this device only. <a href="${home(ui.side)}">Sign in to a shared shelf instead</a>` : 'Did your partner send you a book? <a href="#/us">Open their link</a>');
 
 function welcome() {
   if (!cloud.cloudReady) return tryIt();
@@ -171,14 +183,14 @@ function welcome() {
 function askPage() {
   if (ui.asked) return `<section class="wrap narrow"><h1 tabindex="-1">Request sent</h1><p>If you’re in, your invite will arrive at <b>${esc(ui.asked)}</b>. It comes from Two Sugars at classclaim.cc, so check your spam folder if you don’t see it.</p><a class="btn" href="#/try">Try it on this device meanwhile</a></section>`;
   return `<section class="wrap narrow"><h1 tabindex="-1">Request an invite</h1>
-    <form id="ask-form" class="panel"><p>Two Sugars and Two Scoops are by invitation for now. Say who you are, and you’ll get an email with a link to set up a shelf for the two of you. It holds your coffee books and your ice cream books.</p>
+    <form id="ask-form" class="panel"><p>Two Sugars is by invitation for now. Say who you are, and you’ll get an email with a link to set up a shelf for the two of you. One shelf holds all your books: coffee, ice cream, pizza and burgers.</p>
       <label for="ask-name">Your name<input id="ask-name" name="name" maxlength="60" autocomplete="name" required></label>
       <label for="ask-email">Email<input id="ask-email" name="email" type="email" maxlength="200" autocomplete="email" required></label>
       <label for="ask-note">Anything you’d like to add (optional)<textarea id="ask-note" name="note" rows="3" maxlength="500"></textarea></label>
       <div class="trap" aria-hidden="true"><label for="ask-website">Leave this empty<input id="ask-website" name="website" tabindex="-1" autocomplete="off"></label></div>
       ${PROBLEM}<button class="big" id="ask-go">Send request</button>
       <p class="small">Your name and email are only used to answer you. They come off our list once you’re answered, or after 60 days.</p>
-      <p class="end"><a href="${words().home}">Not now</a></p></form></section>`;
+      <p class="end"><a href="${home(ui.side)}">Not now</a></p></form></section>`;
 }
 
 /** Signed in, but the shelf hasn't arrived yet. */
@@ -192,7 +204,7 @@ const cover = (all) => (b) => {
   return `<a class="cover" href="#/book/${b.id}" style="--bg:${c.bg};--on:${c.ink};--spine:${c.spine}">
     <span class="cover-art">${coverArt(b.cover, sideOf(b))}</span>
     <strong>${esc(b.label)}</strong>
-    <span class="cover-sub">${plural(shops.length, 'shop')}${n ? `, ${n} tried` : ''}</span>
+    <span class="cover-sub">${plural(shops.length, spot(sideOf(b)))}${n ? `, ${n} tried` : ''}</span>
   </a>`;
 };
 
@@ -203,15 +215,15 @@ function shelf() {
   const t = tally(seen);
   const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="wrap">
-    <h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
+    ${ownName()}<h1 tabindex="-1">${esc(a)} and ${esc(b)}’s shelf</h1>
     ${syncLine()}${live().length ? '' : bothPhones()}
     <div class="shelf">${books.map(cover(seen)).join('')}
-      <a class="cover blank" href="${words().new}"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : live().length ? `Make your first ${words().book}` : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
+      <a class="cover blank" href="${home(ui.side, 'new')}"><span class="plus" aria-hidden="true">+</span><strong>${books.length ? 'New book' : live().length ? `Make your first ${words().book}` : 'Make your first book'}</strong><span class="cover-sub">Near home, or wherever you’re headed</span></a>
     </div>
     ${
       t.shops
         ? `<h2>So far</h2><dl class="tally">
-        <div><dt>Shops tried</dt><dd>${t.shops}</dd></div>
+        <div><dt>${spot() === 'shop' ? 'Shops' : 'Places'} tried</dt><dd>${t.shops}</dd></div>
         <div><dt>Visits</dt><dd>${t.visits}</dd></div>
         ${state.names.map((n, i) => `<div><dt>${esc(n)}’s average</dt><dd>${t.averages[i] ? t.averages[i].toFixed(1) : 'None yet'}</dd></div>`).join('')}
         ${t.best ? `<div class="wide"><dt>Favorite so far</dt><dd><a href="#/book/${t.best.book.id}/${t.best.shop.id}">${esc(t.best.shop.name)}</a></dd></div>` : ''}
@@ -219,7 +231,7 @@ function shelf() {
         : ''
     }
     ${touch && books.length && (cloud.signedIn() || !cloud.cloudReady) ? `<p class="tip">Want it to open like an app? In your browser’s share or menu button, choose “Add to Home Screen”.${cloud.cloudReady ? ' You’ll sign in once more there.' : ''}</p>` : ''}
-  </section>`;
+  </section>${offers()}`;
 }
 
 function newBook() {
@@ -255,11 +267,11 @@ function placePicker() {
     return `<p class="chosen">${icon('pin')}<span><b>${esc(place.name)}</b>${esc(place.detail || '')}</span><button type="button" class="quiet" data-act="clear-place">Change</button></p>
       ${place.acc > 200 ? `<p class="rough">Your device only gave a rough spot, somewhere within ${distance(place.acc)}. Move the pin to where you really are. On a phone, turning on “Precise Location” for your browser fixes this.</p>` : ''}
       <div id="area-map" class="map"></div>
-      <p class="small">${forBook ? 'We measure from the pin.' : 'The shop goes where the pin is.'} Drag it or tap the map to move it.</p>`;
+      <p class="small">${forBook ? 'We measure from the pin.' : `The ${spot()} goes where the pin is.`} Drag it or tap the map to move it.</p>`;
   return `<button type="button" class="soft" data-act="near-me">${icon('pin')}Use where we are now</button>
-    <label for="place-search">${forBook ? 'Or search for a city, neighborhood or hotel' : 'Or search for the shop or its address'}<input id="place-search" type="search" autocomplete="off" placeholder="${forBook ? 'Lisbon, Portugal' : 'Name or street address'}" value="${forBook ? '' : esc(extra.name)}"></label>
+    <label for="place-search">${forBook ? 'Or search for a city, neighborhood or hotel' : `Or search for the ${spot()} or its address`}<input id="place-search" type="search" autocomplete="off" placeholder="${forBook ? 'Lisbon, Portugal' : 'Name or street address'}" value="${forBook ? '' : esc(extra.name)}"></label>
     <ul id="found" class="found"></ul>
-    <p class="small">Your location goes only to the free map services that look up shops.</p>`;
+    <p class="small">Your location goes only to the free map services that look up ${spot()}s.</p>`;
 }
 function redrawPicker() {
   if (!$('#place')) return;
@@ -292,21 +304,21 @@ function bookView(book) {
     <section class="wrap">
       ${
         ui.checking === book.id
-          ? '<div class="notice" role="status"><p><b>Checking which shops are still open.</b> The list may change in a moment.</p></div>'
-          : !book.whole ? '<div class="notice"><p><b>Some shops may be missing.</b> Look again to fill in the rest of the area.</p><button data-act="more-shops">Look again</button></div>'
+          ? `<div class="notice" role="status"><p><b>Checking which ${spot()}s are still open.</b> The list may change in a moment.</p></div>`
+          : !book.whole ? `<div class="notice"><p><b>Some ${spot()}s may be missing.</b> Look again to fill in the rest of the area.</p><button data-act="more-shops">Look again</button></div>`
           : !book.checked ? '<div class="notice"><p><b>Some of these may have closed.</b> One of the maps we check isn’t answering right now. We’ll try again later.</p><button class="quiet" data-act="more-shops">Try now</button></div>' : ''
       }
       <div id="book-map" class="map tall"></div>
       <div class="tools">
-        <label for="find" class="find">${icon('search')}<span class="sr">Find a shop in this book</span><input id="find" type="search" autocomplete="off" placeholder="Find a shop" value="${esc(ui.find)}"></label>
+        <label for="find" class="find">${icon('search')}<span class="sr">Find a ${spot()} in this book</span><input id="find" type="search" autocomplete="off" placeholder="Find a ${spot()}" value="${esc(ui.find)}"></label>
         <div class="chips" role="group" aria-label="Sort by">${chip('near', 'Closest')}${chip('here', 'Near us now')}${chip('beans', 'Favorites')}</div>
       </div>
       <ol class="shops" id="shops">${shopRows(book, seen)}</ol>
       <div class="extras">
         <h2>Not seeing one you know?</h2>
-        <p>Type its name in “Find a shop” above. That also looks through the shops we left out and any you marked closed.</p>
-        <div class="row"><button class="quiet" data-act="more-shops">Look for more shops</button><a class="btn quiet" href="#/book/${book.id}/add">Add one yourself</a>${chains.length ? `<button class="quiet" data-act="chains">${book.skipChains ? `Show ${plural(chains.length, 'chain shop')}` : 'Hide the chains'}</button>` : ''}</div>
-        ${unsure.length ? `<details${shops.length ? '' : ' open'}><summary>${plural(unsure.length, 'shop')} we left out</summary><p>We couldn’t find recent proof that these are open. If you know one is, put it on your list.</p>${offList(unsure)}</details>` : ''}
+        <p>Type its name in “Find a ${spot()}” above. That also looks through the ${spot()}s we left out and any you marked closed.</p>
+        <div class="row"><button class="quiet" data-act="more-shops">Look for more ${spot()}s</button><a class="btn quiet" href="#/book/${book.id}/add">Add one yourself</a>${chains.length ? `<button class="quiet" data-act="chains">${book.skipChains ? `Show ${plural(chains.length, 'chain')}` : 'Hide the chains'}</button>` : ''}</div>
+        ${unsure.length ? `<details${shops.length ? '' : ' open'}><summary>${plural(unsure.length, spot())} we left out</summary><p>We couldn’t find recent proof that these are open. If you know one is, put it on your list.</p>${offList(unsure)}</details>` : ''}
         ${closed.length ? `<h2>Closed for good</h2>${offList(closed)}` : ''}
         ${out.length ? `<h2>Taken out of this book</h2>${offList(out, 'Put back')}` : ''}
         <p class="end"><button class="textbtn" data-act="delete-book">Delete this book</button></p>
@@ -346,7 +358,7 @@ function otherRows(book, seen, any) {
 
 function shopRows(book, seen) {
   const { total, rows } = listed(book, seen);
-  if (!rows.length && !ui.find) return `<li class="none"><p>${book.shops.some((s) => hidden(book, s, seen) === 'unsure') ? 'We couldn’t confirm that any shops here are open. The ones we left out are below.' : 'Nothing to show here yet.'}</p></li>`;
+  if (!rows.length && !ui.find) return `<li class="none"><p>${book.shops.some((s) => hidden(book, s, seen) === 'unsure') ? `We couldn’t confirm that any ${spot()}s here are open. The ones we left out are below.` : 'Nothing to show here yet.'}</p></li>`;
   return `${rows
     .map(({ shop: s, record, away }, i) => {
       const score = average(record);
@@ -515,7 +527,7 @@ function pinPage(sub) {
     change: ['Change the PIN', 'Your other devices will ask for the new PIN before they sync again.', pinBox('New PIN'), 'Save the new PIN', 'Keep the old one'],
     name: [name ? 'Rename your shelf' : 'Name your shelf', 'You’ll sign in with this name, and your PIN, on any new device. Devices that are already in stay in.', shelfBox(name || suggestName(state.names)), 'Save this name', 'Not now'],
   }[mode];
-  return pinForm(mode, title, text, boxes, button, `<p class="end">${mode === 'enter' && !cloud.shutOut() ? '<a href="#/ask">Request an invite</a>' : ''}<a href="${mode === 'enter' ? words().home : '#/us'}">${leave}</a></p>`);
+  return pinForm(mode, title, text, boxes, button, `<p class="end">${mode === 'enter' && !cloud.shutOut() ? '<a href="#/ask">Request an invite</a>' : ''}<a href="${mode === 'enter' ? home(ui.side) : '#/us'}">${leave}</a></p>`);
 }
 const pinForm = (mode, title, text, boxes, button, end = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1>
     <form id="pin-form" class="panel" data-mode="${mode}"><p>${text}</p>${boxes}${PROBLEM}<button class="big" id="pin-go">${button}</button>${end}</form></section>`;
@@ -524,7 +536,7 @@ const suggestName = (names) => (names || []).map((n) => n.trim().toLowerCase().r
 /** Where an invite link leads: start a shelf, or choose a new PIN for one. */
 function invitePage(code) {
   const page = (title, text, more = '') => `<section class="wrap narrow"><h1 tabindex="-1">${title}</h1><p>${text}</p>${PROBLEM}${more}</section>`;
-  if (cloud.signedIn()) return page('You already have a shelf', 'This device is signed in, so there’s nothing to set up here. If this invite is for another couple, send them the link.', `<a class="btn" href="${words().home}">Back to our shelf</a>`);
+  if (cloud.signedIn()) return page('You already have a shelf', 'This device is signed in, so there’s nothing to set up here. If this invite is for another couple, send them the link.', `<a class="btn" href="${home(ui.side)}">Back to our shelf</a>`);
   if (ui.invite?.code !== code) {
     openInvite(code);
     return page('One moment', 'Opening your invite…');
@@ -573,18 +585,17 @@ async function loadCouples() {
   if (JSON.stringify(ui.couples) !== was) drawCouples();
 }
 
-const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="${words().home}">Back to the shelf</a></section>`;
+const missing = () => `<section class="wrap narrow"><h1 tabindex="-1">That page isn’t here</h1><p>It may have been deleted, or it’s on your other phone. Ask for a new link to it.</p><a class="btn" href="${home(ui.side)}">Back to the shelf</a></section>`;
 
 // ---- Routing ----
 
 const path = () => location.hash.replace(/^#\/?/, '').split('/');
-/** The parts of the address, without the "scoops" that puts a page on that side. */
-const route = () => (path()[0] === 'scoops' ? [path()[1] || '', ...path().slice(2)] : path());
+/** The parts of the address, without a first one like "scoops" that puts the page on that side. */
+const route = () => (sideNamed(path()[0]) ? [path()[1] || '', ...path().slice(2)] : path());
 /** The shelf and "New book" have an address on each side, and a book belongs to one. Other pages stay on the side you came from. */
 function sideHere() {
   const [kind, id] = route();
-  if (path()[0] === 'scoops') return 'scoops';
-  return kind === 'book' ? sideOf({ id }) : ['', 'new'].includes(kind) ? 'sugars' : ui.side;
+  return sideNamed(path()[0]) || (kind === 'book' ? sideOf({ id }) : ['', 'new'].includes(kind) ? MAIN : ui.side);
 }
 function current() {
   const [kind, id, sid] = route();
@@ -611,7 +622,10 @@ async function render({ keepScroll = false } = {}) {
   else html = shelf();
   app.innerHTML = html;
   ui.drawn = snapshot();
-  document.title = book ? `${shop ? shop.name : book.label} · ${words().name}` : `${words().name} · ${words().tagline}`;
+  const main = SIDES[MAIN];
+  const ownPage = ui.side !== MAIN && ['', 'new', 'book'].includes(kind); // the rest, like "Us" and signing in, are for every side
+  const brand = ownPage ? `${words().name} from ${main.name}` : main.name;
+  document.title = book ? `${shop ? shop.name : book.label} · ${brand}` : ownPage ? brand : `${brand} · ${main.tagline}`;
   if (!keepScroll) {
     scrollTo(0, 0);
     $('h1', app)?.focus({ preventScroll: true });
@@ -726,7 +740,7 @@ async function send(title, url, copied) {
   }
 }
 const share = async (book) =>
-  send(`Our ${book.label} ${words().book}`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, `Link copied. It carries the shops, your ${words().mark}s and your notes, but not your photos.`);
+  send(`Our ${book.label} ${words().book}`, `${location.origin}${location.pathname}#/join/${await store.packBook(book)}`, `Link copied. It carries the ${spot()}s, your ${words().mark}s and your notes, but not your photos.`);
 
 /** Search a book's area again: drop shops that seem to have closed, add new ones. Returns what changed, or null if the book is gone. */
 async function searchAgain({ id, lat, lon, radius }, more) {
@@ -739,7 +753,7 @@ async function searchAgain({ id, lat, lon, radius }, more) {
   save();
   return { ...n, partial: found.partial };
 }
-const changes = ({ added, left }) => [added && `Added ${plural(added, 'shop')}.`, left && `Left out ${left} we couldn’t confirm ${left === 1 ? 'is' : 'are'} open.`].filter(Boolean).join(' ');
+const changes = ({ added, left }, side) => [added && `Added ${plural(added, spot(side))}.`, left && `Left out ${left} we couldn’t confirm ${left === 1 ? 'is' : 'are'} open.`].filter(Boolean).join(' ');
 /** Redraw a book if it's still open, without losing your place in the search box. */
 function redrawBook(id) {
   if (current().book?.id !== id || current().sid) return;
@@ -754,9 +768,9 @@ async function moreShops(btn) {
   btn.textContent = 'Looking…';
   try {
     const n = await searchAgain(book, BOOK_SIZE / 2);
-    if (n) toast(changes(n) || (n.partial ? 'Nothing new yet, but one of our two maps didn’t answer. Try again later.' : 'Nothing new. This book has every shop we could confirm is open.'));
+    if (n) toast(changes(n, sideOf(book)) || (n.partial ? 'Nothing new yet, but one of our two maps didn’t answer. Try again later.' : `Nothing new. This book has every ${spot(sideOf(book))} we could confirm is open.`));
   } catch {
-    toast('Couldn’t reach the shop search. Check your connection and try again in a minute.');
+    toast('Couldn’t reach the maps. Check your connection and try again in a minute.');
   }
   redrawBook(book.id);
 }
@@ -770,7 +784,8 @@ async function checkUp(book) {
   const n = await searchAgain(book, 0).catch(() => null); // no signal, or the maps are busy: try again later
   ui.checking = '';
   redrawBook(book.id);
-  if (n && changes(n) && current().book?.id === book.id) toast(`We checked for closed shops. ${changes(n)}`);
+  const side = sideOf(book);
+  if (n && changes(n, side) && current().book?.id === book.id) toast(`We checked for closed ${spot(side)}s. ${changes(n, side)}`);
 }
 
 /** Every copy of a shop in the same people's books, so a rating given in one shows in all of them. */
@@ -863,7 +878,7 @@ const actions = {
     const now = state.books.find((b) => b.id === book.id);
     if (now) now.deleted = Date.now();
     save();
-    go(words().home);
+    go(home(ui.side));
   },
   'bring-back'(btn) {
     state.books.find((b) => b.id === btn.dataset.id).deleted = 0;
@@ -899,7 +914,7 @@ const actions = {
     render({ keepScroll: true });
     $('[data-act=next-idea]').focus({ preventScroll: true });
   },
-  /** Tap a bean or a cone to rate. Tap your rating again to clear it. */
+  /** Tap a bean, cone, slice or burger to rate. Tap your rating again to clear it. */
   rate(btn) {
     const { shop } = current();
     const who = Number(btn.dataset.who);
@@ -989,7 +1004,7 @@ const actions = {
       await cloud.signOut();
       await emptyDevice();
     });
-    go(words().home);
+    go(home(ui.side));
     render();
   },
   async backup(btn) {
@@ -1032,7 +1047,7 @@ const forms = {
     const first = !state.names;
     setNames(names);
     save();
-    if (first) go(live().length ? words().home : words().new);
+    if (first) go(live().length ? home(ui.side) : home(ui.side, 'new'));
     else {
       render({ keepScroll: true });
       toast('Names saved.');
@@ -1132,7 +1147,7 @@ async function buildBook(data) {
     found = await findShops(place, reach, side);
   } catch {
     again();
-    problem.textContent = 'Couldn’t reach the shop search. Check your connection and try again in a minute.';
+    problem.textContent = 'Couldn’t reach the maps. Check your connection and try again in a minute.';
     return;
   }
   const n = found.shops.filter((s) => !(skipChains && s.chain)).length;
@@ -1156,7 +1171,7 @@ function openNew({ place, reach, skipChains, side, found, n }) {
   Object.assign(draft, { place: null, label: '' });
   Object.assign(ui, { sort: 'near', find: '' });
   go(`#/book/${book.id}`);
-  if (n > BOOK_SIZE) toast(`We found ${n}, so this book has the closest ${BOOK_SIZE}. “Look for more shops” adds the next ones.`);
+  if (n > BOOK_SIZE) toast(`We found ${n}, so this book has the closest ${BOOK_SIZE}. “Look for more ${spot(side)}s” adds the next ones.`);
 }
 
 document.addEventListener('submit', (e) => {
@@ -1222,7 +1237,7 @@ document.addEventListener('change', async (e) => {
     try {
       const n = await store.restore(state, file);
       save();
-      go(words().home);
+      go(home(ui.side));
       toast(`Restored ${plural(n, 'book')}.`);
     } catch (err) {
       e.target.value = '';
@@ -1360,7 +1375,7 @@ async function usePin(data, form) {
     });
     ui.invite = null;
     const ok = await runSync();
-    go(words().home);
+    go(home(ui.side));
     if (mode !== 'start') toast(ok ? 'Done. Your shelf is up to date on this device.' : 'You’re in. We’ll sync as soon as we can reach your shelf.');
   } catch (e) {
     if (e.code === 'no_invite' && mode !== 'enter') {

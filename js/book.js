@@ -1,8 +1,8 @@
 // Building, checking and merging books. Pure functions only, so they are easy to test.
 //
-// A book is a place and the coffee shops, or ice cream shops, around it. Each shop carries what the two of
-// you recorded there: any number of visits, and `beans`, a 1 to 5 rating from each of you (shown as cones
-// in an ice cream book).
+// A book is a place and the shops around it: coffee, ice cream, pizza or burgers. Each shop carries what the
+// two of you recorded there: any number of visits, and `beans`, a 1 to 5 rating from each of you (shown as
+// cones in an ice cream book, slices in a pizza book and so on).
 //
 // Nothing is ever deleted from a book, so a shop that isn't on your list is still there to be found:
 //   out    it's off the list

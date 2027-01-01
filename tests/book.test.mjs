@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { IDEAS, MOODS, ideaFor } from '../js/ideas.js';
 import { COVER_IDS, addOwn, average, cleanBook, forLink, freshen, gather, makeBook, mergeBooks, pickShops, say, tally, whyHidden } from '../js/book.js';
-import { SEARCH, combine, coreName, doorway, dropBulk, firstAnswer, fromOverpass, fromOverture, metersBetween, samePlace, sift } from '../js/places.js';
-import { SIDES, sideOf } from '../js/sides.js';
-import { COVERS } from '../js/art.js';
+import { SEARCH, combine, coreName, doorway, dropBulk, firstAnswer, fromOverpass, fromOverture, metersBetween, samePlace, sift, tellsOpen, vouchers } from '../js/places.js';
+import { MAIN, SIDES, home, sideNamed, sideOf } from '../js/sides.js';
+import { COVERS, coverArt, logo, mark, tableScene } from '../js/art.js';
 import { squaresAround, tileId } from '../js/overture.js';
 import { addBook, packBook, unpackBook } from '../js/store.js';
 
@@ -28,23 +29,96 @@ test('ideas are complete, and each shop goes through all of them', () => {
   for (let i = 0; i < 80; i++) assert.doesNotMatch(ideaFor(`n${i}`, ['Ana', 'Bo'], i).text, /[{}]/);
 });
 
-test('coffee and ice cream have all the same parts', () => {
-  for (const both of [SIDES, SEARCH, COVERS]) assert.deepEqual(Object.keys(both.scoops), Object.keys(both.sugars));
-  assert.deepEqual(Object.keys(COVERS.sugars), COVER_IDS);
-  for (const x of IDEAS) {
-    const ice = { ...x, ...x.scoops };
-    assert.doesNotMatch(`${ice.title} ${ice.text}`, /coffee|café|barista|latte|espresso|\bsips?\b|\bmugs?\b|pastr|croissant|\bbeans?\b|drinks?\b/i, x.title);
-    assert.equal(ideaFor('n1', ['Ana', 'Bo'], 0, 'scoops').mood, ideaFor('n1', ['Ana', 'Bo']).mood);
+const sides = Object.keys(SIDES);
+const others = sides.slice(1);
+test('every side has all the same parts', () => {
+  assert.deepEqual([sides[0], MAIN], ['sugars', 'sugars'], 'Two Sugars comes first');
+  const css = readFileSync(new URL('../css/style.css', import.meta.url), 'utf8');
+  const colors = (side) => css.match(new RegExp(`\\[data-side=${side}\\] \\{([^}]*)\\}`))[1].match(/--[\w-]+(?=:)/g).filter((c) => !['--display', '--gutter'].includes(c));
+  for (const side of others) {
+    for (const parts of [SIDES, COVERS]) assert.deepEqual(Object.keys(parts[side]), Object.keys(parts.sugars), side);
+    assert.deepEqual(Object.keys(SEARCH[side]).sort(), Object.keys(SEARCH.sugars).sort(), side);
+    assert.deepEqual(colors(side), colors('sugars'), side);
+    assert.match(css, new RegExp(`\\.on \\.${side} \\.a`), 'the rating marks are colored in');
+  }
+  for (const side of sides) {
+    assert.deepEqual(Object.keys(COVERS[side]), COVER_IDS);
+    for (const art of [logo(side), mark(side), tableScene(side), ...COVER_IDS.map((id) => coverArt(id, side))]) assert.doesNotMatch(art, /undefined|NaN/, side);
   }
 });
 
-test('an ice cream book stays one, wherever it goes', async () => {
-  const b = make({ side: 'scoops', books: [make(), make()] });
-  assert.deepEqual([sideOf(b), sideOf(make()), b.cover], ['scoops', 'sugars', 'cherry']);
-  assert.equal(make({ side: 'scoops', books: [b] }).cover, 'leaf');
-  assert.match(b.id, /^[A-Za-z0-9_-]{1,40}$/, 'the database takes it');
-  assert.equal(sideOf(await unpackBook(await packBook(b))), 'scoops');
-  assert.equal(sideOf(mergeBooks(null, b, structuredClone(b))), 'scoops');
+test('ideas make sense on every side', () => {
+  const coffee = /coffee|café|barista|latte|espresso|\bsips?\b|\bmugs?\b|pastr|croissant|\bbeans?\b/i;
+  const wrong = { scoops: /pizza|burger|\bfr(y|ies)\b|drinks?\b/i, slices: /ice cream|\bcones?\b|\bscoops?\b|burger|\bfr(y|ies)\b/i, patties: /ice cream|\bcones?\b|\bscoops?\b|pizza|\bslices?\b/i };
+  for (const side of others)
+    for (const x of IDEAS) {
+      const { title, text } = { ...x, ...x.on[side] };
+      assert.ok(title && text.length > 40);
+      for (const not of [coffee, wrong[side]]) assert.doesNotMatch(`${title} ${text}`, not, `${side}: ${title}`);
+      assert.equal(ideaFor('n1', ['Ana', 'Bo'], 0, side).mood, ideaFor('n1', ['Ana', 'Bo']).mood);
+    }
+});
+
+test('a book stays on its side, wherever it goes', async () => {
+  assert.equal(sideOf(make()), 'sugars');
+  for (const side of others) {
+    const b = make({ side, books: [make(), make()] });
+    assert.deepEqual([sideOf(b), b.cover, make({ side, books: [b] }).cover], [side, 'cherry', 'leaf']);
+    assert.match(b.id, /^[A-Za-z0-9_-]{1,40}$/, 'the database takes it');
+    assert.equal(sideOf(await unpackBook(await packBook(b))), side);
+    assert.equal(sideOf(mergeBooks(null, b, structuredClone(b))), side);
+  }
+  assert.deepEqual([home('sugars'), home('sugars', 'new'), home('slices'), home('slices', 'new')], ['#/', '#/new', '#/slices', '#/slices/new']);
+  for (const word of ['sugars', 'book', '', 'constructor', undefined]) assert.equal(sideNamed(word), '', String(word));
+  assert.equal(sideOf({ id: 'shots-abc' }), 'sugars', 'a side this version has never heard of');
+});
+
+test('pizza places and burger places are told from everything else', () => {
+  const osm = (side, name, cuisine = '', amenity = 'restaurant') => fromOverpass({ type: 'node', id: 1, lat: place.lat, lon: place.lon, tags: { name, amenity, cuisine } }, place, SEARCH[side]);
+  const over = (side, name, kind, group = /restaurant/.test(kind) ? 'food_and_drink' : 'services') => fromOverture({ ...place, kind, tags: { '@name': name, id: 'x', confidence: 0.9, taxonomy: JSON.stringify({ hierarchy: [group, kind] }) } }, place, SEARCH[side]);
+  for (const [name, cuisine] of [['Cart-Driver', 'pizza'], ['Angelo’s Taverna', 'italian;pizza;pasta'], ['The PZA', 'italian;pasta;pizza'], ['Sexy Pizza', '']]) assert.equal(osm('slices', name, cuisine).skip, false, name);
+  for (const [name, cuisine] of [['Corner Diner', 'american;sandwich;salad;pizza'], ['Pigtrain Coffee', 'coffee_shop;pizza;sandwich;burger']]) assert.equal(osm('slices', name, cuisine).skip, true, name);
+  for (const [name, cuisine] of [['My Brother’s Bar', 'burger'], ['Park & Company', 'american;burger'], ['Zombie Burger', 'american;wings;ice_cream;burger']]) assert.equal(osm('patties', name, cuisine).skip, false, name);
+  assert.equal(osm('patties', 'The Pub', 'american;wings;salad;burger').skip, true);
+  for (const name of ['Domino’s', 'Papa Johns', 'Pizza Hut', 'Little Caesars']) assert.equal(osm('slices', name, 'pizza').chain, true, name);
+  for (const name of ['McDonald’s', 'Burger King', 'Five Guys', 'Shake Shack', 'Wendy’s']) assert.equal(osm('patties', name, 'burger').chain, true, name);
+  for (const [side, name, kind, ok] of [
+    ['slices', 'Home Slice', 'pizza_restaurant', true], ['slices', 'Joe’s Pizza', 'italian_restaurant', true], ['slices', 'Pizza Equipment Supply', 'pizza_restaurant', false], ['slices', 'Pizza Law', 'legal_service', false],
+    ['patties', 'Dirty Martin’s', 'burger_restaurant', true], ['patties', 'MrBeast Burger', 'burger_restaurant', false], ['patties', 'Dr. Ann Burger', 'internal_medicine', false],
+  ]) assert.equal(over(side, name, kind).skip, !ok, name);
+});
+
+test('one name can be two shops, if they do different things', () => {
+  const same = (a, b, apart = 30) => samePlace(shop(1, 0, { name: a }), shop(2, apart, { name: b }));
+  assert.equal(same('Joe’s Coffee', 'Joe’s Pizza'), false);
+  assert.equal(same('Joe’s Burgers', 'Joe’s Pizza'), false);
+  for (const name of ['Joe’s', 'Joe’s Coffee & Ice Cream', 'Joes Coffee Roasters']) assert.equal(same('Joe’s Coffee', name), true, name);
+  assert.equal(same('Redeemer Pizza', 'Redeemer Pizzeria', 200), true);
+  const at = (a, b, street = '300 E Grand Ave') => samePlace(shop(1, 0, { name: a, street: '300 East Grand Avenue' }), shop(2, 30, { name: b, street }));
+  assert.equal(at('Zombie Burger + Bird', 'Zombie Burger + Drink Lab'), true, 'an old name and a new one');
+  assert.equal(at('Zombie Burger + Bird', 'Zombie Burger + Drink Lab', '410 E Grand Ave'), false);
+});
+
+test('Overture can vouch for a shop it calls something else', () => {
+  const center = { lat: place.lat, lon: place.lon };
+  const osm = [shop(1, 0, { name: 'Angelo’s Taverna', street: '620 East 6th Avenue', proof: 0 })];
+  const sources = JSON.stringify([{ dataset: 'meta', update_time: '2026-12-07' }]);
+  const listing = (name, status) => ({ ...center, kind: 'italian_restaurant', tags: { '@name': name, id: 'dfc996a6-b9ba-48ab-9f48-eeb8d3d9a495', confidence: 0.98, operating_status: status, sources } });
+  const run = (...list) => sift(osm, vouchers(osm, list, center, SEARCH.slices), SEARCH.slices);
+  assert.deepEqual(run().shops.length, 0);
+  const found = run(listing('Angelo’s Taverna', 'open'), listing('Luca', 'open'));
+  assert.deepEqual([found.shops.map((s) => s.name), found.unsure.length], [['Angelo’s Taverna'], 0], 'and it adds nothing of its own');
+  assert.equal(run(listing('Angelo’s Taverna', 'permanently_closed')).shops.length, 0);
+});
+
+test('where Overture doesn’t say what’s open, its surest listings count', () => {
+  const at = (confidence, operating_status = '', dataset = 'meta') => ({ ...place, kind: 'pizza_restaurant', tags: { '@name': 'Zero Zero', id: 'x', confidence, operating_status, sources: JSON.stringify([{ dataset }]) } });
+  const [denver, lisbon, paris] = [[at(0.99, 'open'), at(0.97, 'open'), at(0.6)], [at(0.99), at(0.97), at(0.96, '', 'Foursquare')], [at(0.99, 'open'), at(0.99), at(0.98, 'open')]];
+  assert.deepEqual([denver, lisbon, paris, []].map(tellsOpen), [true, false, false, true]);
+  const read = (p, tells) => { const s = fromOverture(p, place, SEARCH.slices, tells); return [s.proof, s.doubt, s.closed]; };
+  assert.deepEqual([at(0.96, 'open'), at(0.92, 'open'), at(0.99)].map((p) => read(p, true)), [[2, false, false], [0, false, false], [0, true, false]]);
+  assert.deepEqual([at(0.96, 'open'), at(0.99), at(0.97), at(0.99, '', 'Foursquare'), at(0.8, '', 'AllThePlaces'), at(0.99, 'permanently_closed')].map((p) => read(p, false)),
+    [[2, false, false], [1, false, false], [0, false, false], [0, false, false], [2, false, false], [0, false, true]]);
 });
 
 test('ice cream shops are told from everything else', () => {

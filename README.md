@@ -8,20 +8,37 @@ Make a book for home, a new city or a single neighborhood. Choose the spot on a 
 
 **Open it:** https://2sugars.benborne.net/
 
-## Two Sugars and Two Scoops
+## What Two Sugars offers
 
-Two Scoops is the sister site, for ice cream shops. It's the same app, not a copy: one shelf, one PIN, and a switch at the top between **Coffee** and **Ice cream**. Two Sugars opens at the plain address, and Two Scoops at https://2sugars.benborne.net/#/scoops.
+Two Sugars is the app, and coffee is what it's for. It can also find other things, each with its own name, colors, drawings and date ideas:
 
-- Each side has its own books, ratings and totals. Coffee shops get beans and ice cream shops get cones, so a place that sells both can have some of each.
-- Every page and feature is shared, so **a change to one is a change to both**. Only five things differ: the words ([`js/sides.js`](js/sides.js)), what to search for (`SEARCH` in [`js/places.js`](js/places.js)), the ideas, the drawings ([`js/art.js`](js/art.js)) and the colors (the top of [`css/style.css`](css/style.css)). The tests check that both sides have the same parts.
-- An ice cream book's id starts with `scoops-`. That's the only difference in how it's stored.
+| | For | Rated in | Address |
+|---|---|---|---|
+| **Two Sugars** | Coffee shops | Beans | https://2sugars.benborne.net/ |
+| **Two Scoops** | Ice cream shops | Cones | https://2sugars.benborne.net/#/scoops |
+| **Two Slices** | Pizza places | Slices | https://2sugars.benborne.net/#/slices |
+| **Two Patties** | Burger places | Burgers | https://2sugars.benborne.net/#/patties |
+
+It's all one app: one shelf, one PIN, and a switch at the top. Each side has its own books, ratings and totals, so a place that sells both coffee and ice cream can have some beans and some cones. Every page and feature is shared, so **a change to one is a change to all**.
+
+### Add another side
+
+Only five things differ from side to side. To add one, give each of them an entry with the same parts as the others:
+
+1. The words: `SIDES` in [`js/sides.js`](js/sides.js). The key you choose, such as `slices`, goes in the address and at the start of its books' ids.
+2. What to look for: `SEARCH` in [`js/places.js`](js/places.js).
+3. The drawings: `COVERS`, `ART`, `SCENE` and `SHAPES` in [`js/art.js`](js/art.js).
+4. The colors: the top of [`css/style.css`](css/style.css), and the rating marks under "What you rate with".
+5. The ideas: any in [`js/ideas.js`](js/ideas.js) that don't fit need new words.
+
+Nothing changes in the database. `npm test` says what's missing.
 
 ## How it works
 
-- **Coffee shops** come from two free, open maps at once, because each knows places the other doesn't: [OpenStreetMap](https://www.openstreetmap.org/copyright), through Overpass, and [Overture Maps](https://overturemaps.org). No API key or account is needed. If one doesn't answer, the book says some shops may be missing and offers to look again.
+- **Shops** come from two free, open maps at once, because each knows places the other doesn't: [OpenStreetMap](https://www.openstreetmap.org/copyright), through Overpass, and [Overture Maps](https://overturemaps.org). No API key or account is needed. If one doesn't answer, the book says some shops may be missing and offers to look again.
 - **Only shops that seem to be open.** Both maps also list places that closed years ago, so a shop needs recent proof before it goes on your list. See "How we tell a shop is open" below.
 - **Books keep themselves up to date.** When you open a book that hasn't been checked for a month, it looks again: shops without proof leave the list, and new ones join. A shop you've visited, rated or added yourself always stays.
-- **You have the last word.** "Closed for good" takes a shop out of all your books on both sides, and "It's open" puts it back. The maps can't overrule either one. These marks stay on your own shelf, so other couples don't see them.
+- **You have the last word.** "Closed for good" takes a shop out of all your books on every side, and "It's open" puts it back. The maps can't overrule either one. These marks stay on your own shelf, so other couples don't see them.
 - **Finding a shop that isn't listed.** "Find a shop" also looks through the shops that were left out or marked closed. If the shop isn't there either, add it by name with its address or your location. Once the maps have it, your entry picks up its hours and website, and it isn't listed twice.
 - **Small towns.** If none of the shops found can be confirmed, you can still make the book, with those shops in its left-out list to pick from.
 - **Your exact spot.** "Use where we are now" waits a few seconds for GPS to settle and shows how accurate it is. You can drag the pin if it's off.
@@ -40,8 +57,10 @@ The rule is in `sift` in [`js/places.js`](js/places.js). A shop goes on the list
 - **OpenStreetMap:** someone confirmed it in the last two years (`check_date`), or edited its listing. Edits don't count if the same person updated eight or more shops that day, because that's a tidy-up, not a visit.
 - **Overture Maps:** it's marked open, and it comes from Meta with a confidence of 0.95 or more, or from AllThePlaces. Overture's other sources, such as Foursquare and BrightQuery, often list long-gone shops as open, so they don't count. Overture's confidence is about whether a place exists, not whether it's still open.
 - **One shop per address,** unless there's solid proof of each, as in a food hall.
+- **Outside the US,** Overture often doesn't say what's open: about half the time in much of Europe, and hardly ever in Canada, Mexico, Japan, Australia or Portugal. Where that's so, Meta's listings with a confidence of 0.99 or more count as some proof, which a newer shop at the same address can outweigh. In central Lisbon that doubles the lists. They're less certain than in the US.
+- **The maps can disagree about what a place is.** If OpenStreetMap has a pizza place that Overture calls an Italian restaurant, Overture's listing can still show that it's open or closed.
 
-The rest are kept in the book, off the list, so you can search for them. In December 2026 we tried this on central Denver, Austin and Des Moines with 16 shops that had been reported closed: 15 came off the list. Of 25 shops that guides described as open, 4 were left out too, so it's a trade-off. No free source gets this fully right, which is why every shop has a "Check on Google Maps" link.
+The rest are kept in the book, off the list, so you can search for them. In December 2026 we tried this on central Denver, Austin and Des Moines with 16 shops that had been reported closed: 15 came off the list. Of 25 shops that guides described as open, 4 were left out too, so it's a trade-off. For pizza and burgers, 13 of 17 places reported closed stayed off the list, and 4 of 20 open ones were left out, one of them because a map mistook it for a chain. No free source gets this fully right, which is why every shop has a "Check on Google Maps" link.
 
 ## Inviting other couples
 
@@ -67,7 +86,7 @@ In a [Supabase](https://supabase.com) database shared with other projects, in ta
 
 ## Add your own ideas
 
-Every idea is one line in [`js/ideas.js`](js/ideas.js). Copy a line and change the words. Both sides use every idea. If yours mentions coffee, add an ice cream version with `scoops('Title', 'Text')`, as the ones there do.
+Every idea is one line in [`js/ideas.js`](js/ideas.js). Copy a line and change the words. Every side uses every idea. If yours mentions coffee, say it again for the others with `scoops('Title', 'Text')`, `slices(…)` and `patties(…)`, or `meal(…)` for pizza and burgers together, as the ones there do.
 
 ## Run it on your computer
 

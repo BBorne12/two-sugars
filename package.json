@@ -1,7 +1,7 @@
 {
   "name": "two-sugars",
-  "version": "2.4.0",
-  "description": "A book for two of the coffee shops, and ice cream shops, around you.",
+  "version": "2.5.0",
+  "description": "A book for two of the coffee shops around you, and the ice cream, pizza and burgers too.",
   "private": true,
   "type": "module",
   "scripts": {
